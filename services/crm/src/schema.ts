@@ -12,9 +12,9 @@ export const accounts = crmSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
   },
-  (table) => ({
-    orgIdx: index("idx_crm_accounts_org").on(table.organizationId),
-  })
+  (table) => [
+    index("idx_crm_accounts_org").on(table.organizationId),
+  ]
 );
 
 export const leads = crmSchema.table(
@@ -28,9 +28,9 @@ export const leads = crmSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
   },
-  (table) => ({
-    orgIdx: index("idx_crm_leads_org").on(table.organizationId),
-  })
+  (table) => [
+    index("idx_crm_leads_org").on(table.organizationId),
+  ]
 );
 
 export const deals = crmSchema.table(
@@ -45,9 +45,9 @@ export const deals = crmSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
   },
-  (table) => ({
-    orgIdx: index("idx_crm_deals_org").on(table.organizationId),
-  })
+  (table) => [
+    index("idx_crm_deals_org").on(table.organizationId),
+  ]
 );
 
 export const activities = crmSchema.table(
@@ -60,7 +60,7 @@ export const activities = crmSchema.table(
     description: text("description"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
   },
-  (table) => ({
-    orgIdx: index("idx_crm_activities_org").on(table.organizationId),
-  })
+  (table) => [
+    index("idx_crm_activities_org").on(table.organizationId),
+  ]
 );

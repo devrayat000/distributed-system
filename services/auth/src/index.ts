@@ -1,7 +1,6 @@
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { auth } from "./auth.js";
-import { ensureAuthSchema } from "./db.js";
 
 const app = new Hono();
 
@@ -17,18 +16,12 @@ app.on(["POST", "GET"], "/api/v1/auth/*", (c) => {
 
 const port = Number(process.env.PORT) || 3000;
 
-async function start() {
-  await ensureAuthSchema();
-
-  serve(
-    {
-      fetch: app.fetch,
-      port,
-    },
-    (info) => {
-      console.log(`Auth Service running on http://localhost:${info.port}`);
-    }
-  );
-}
-
-start().catch(console.error);
+serve(
+  {
+    fetch: app.fetch,
+    port,
+  },
+  (info) => {
+    console.log(`Auth Service running on http://localhost:${info.port}`);
+  }
+);

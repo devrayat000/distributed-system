@@ -110,14 +110,11 @@ func initDB() {
 		log.Fatalf("Failed to connect to postgres: %v", err)
 	}
 
-	db.Exec("CREATE SCHEMA IF NOT EXISTS finance_domain;")
-	db.Exec("SET search_path TO finance_domain, public;")
-
 	if err := db.AutoMigrate(&Invoice{}, &Payment{}, &LedgerEntry{}); err != nil {
 		log.Fatalf("GORM AutoMigrate failed for finance_domain: %v", err)
 	}
 
-	log.Println("[finance-service] Initialized finance_domain schema & GORM auto-migrations.")
+	log.Println("[finance-service] Initialized finance_domain GORM auto-migrations.")
 }
 
 func initAsynq() {
@@ -173,7 +170,6 @@ func createInvoice(w http.ResponseWriter, r *http.Request) {
 		Status:         "issued",
 	}
 
-	// Double-entry bookkeeping: Debit Accounts Receivable (1100), Credit Sales Revenue (4000)
 	debitEntry := LedgerEntry{
 		ID:             fmt.Sprintf("led_%d_1", time.Now().UnixNano()),
 		OrganizationID: orgID,
@@ -212,7 +208,6 @@ func createInvoice(w http.ResponseWriter, r *http.Request) {
 	}
 	tx.Commit()
 
-	// Enqueue pdf:generate task via Asynq
 	payload, _ := json.Marshal(map[string]interface{}{
 		"invoice_id":      invID,
 		"organization_id": orgID,

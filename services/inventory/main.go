@@ -92,60 +92,7 @@ func initDB() {
 		log.Fatalf("Database connection error: %v", err)
 	}
 
-	// Self-contained schema & migration
-	schemaSQL := `
-	CREATE SCHEMA IF NOT EXISTS inventory_domain;
-	SET search_path TO inventory_domain, public;
-
-	CREATE TABLE IF NOT EXISTS inventory_domain.skus (
-		id VARCHAR(255) PRIMARY KEY,
-		organization_id VARCHAR(255) NOT NULL,
-		code VARCHAR(100) NOT NULL,
-		name VARCHAR(255) NOT NULL,
-		price NUMERIC(15, 2) NOT NULL DEFAULT 0.00,
-		created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-		updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-		CONSTRAINT uq_skus_org_code UNIQUE (organization_id, code)
-	);
-	CREATE INDEX IF NOT EXISTS idx_inventory_skus_org ON inventory_domain.skus (organization_id);
-
-	CREATE TABLE IF NOT EXISTS inventory_domain.warehouses (
-		id VARCHAR(255) PRIMARY KEY,
-		organization_id VARCHAR(255) NOT NULL,
-		name VARCHAR(255) NOT NULL,
-		location VARCHAR(255),
-		created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-	);
-	CREATE INDEX IF NOT EXISTS idx_inventory_warehouses_org ON inventory_domain.warehouses (organization_id);
-
-	CREATE TABLE IF NOT EXISTS inventory_domain.stock (
-		id VARCHAR(255) PRIMARY KEY,
-		organization_id VARCHAR(255) NOT NULL,
-		sku_id VARCHAR(255) REFERENCES inventory_domain.skus(id) ON DELETE CASCADE,
-		warehouse_id VARCHAR(255) REFERENCES inventory_domain.warehouses(id) ON DELETE CASCADE,
-		quantity INT NOT NULL DEFAULT 0,
-		reserved_quantity INT NOT NULL DEFAULT 0,
-		updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-		CONSTRAINT uq_stock_sku_warehouse UNIQUE (sku_id, warehouse_id)
-	);
-	CREATE INDEX IF NOT EXISTS idx_inventory_stock_org ON inventory_domain.stock (organization_id);
-
-	CREATE TABLE IF NOT EXISTS inventory_domain.orders (
-		id VARCHAR(255) PRIMARY KEY,
-		organization_id VARCHAR(255) NOT NULL,
-		deal_id VARCHAR(255) NOT NULL,
-		status VARCHAR(50) NOT NULL DEFAULT 'pending',
-		total_amount NUMERIC(15, 2) NOT NULL DEFAULT 0.00,
-		created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-		updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-	);
-	CREATE INDEX IF NOT EXISTS idx_inventory_orders_org ON inventory_domain.orders (organization_id);
-	`
-
-	if _, err := db.Exec(schemaSQL); err != nil {
-		log.Fatalf("Failed to initialize inventory_domain schema: %v", err)
-	}
-	log.Println("[inventory-service] Initialized inventory_domain schema and tables.")
+	log.Println("[inventory-service] Connected to PostgreSQL inventory_domain.")
 }
 
 func initRedis() {

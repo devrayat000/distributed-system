@@ -3,7 +3,7 @@ import time
 from typing import Optional, List
 from datetime import datetime
 from fastapi import FastAPI, Header, HTTPException, Depends
-from sqlmodel import SQLModel, Field, create_engine, Session, select, text
+from sqlmodel import SQLModel, Field, create_engine, Session, select
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 
@@ -25,9 +25,6 @@ class RenderedDoc(SQLModel, table=True):
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 def init_db():
-    with engine.connect() as conn:
-        conn.execute(text("CREATE SCHEMA IF NOT EXISTS document_domain;"))
-        conn.commit()
     SQLModel.metadata.create_all(engine)
 
 app = FastAPI(title="Document Service", version="1.0.0")

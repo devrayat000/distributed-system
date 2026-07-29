@@ -1,7 +1,7 @@
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { eq, and } from "drizzle-orm";
-import { db, ensureCrmSchema } from "./db.js";
+import { db } from "./db.js";
 import { accounts, leads, deals, activities } from "./schema.js";
 import { publishDealClosedWon } from "./events.js";
 
@@ -127,17 +127,12 @@ app.patch("/deals/:id/status", async (c) => {
 
 const port = Number(process.env.PORT) || 3001;
 
-async function start() {
-  await ensureCrmSchema();
-  serve(
-    {
-      fetch: app.fetch,
-      port,
-    },
-    (info) => {
-      console.log(`CRM Service running on http://localhost:${info.port}`);
-    }
-  );
-}
-
-start().catch(console.error);
+serve(
+  {
+    fetch: app.fetch,
+    port,
+  },
+  (info) => {
+    console.log(`CRM Service running on http://localhost:${info.port}`);
+  }
+);
