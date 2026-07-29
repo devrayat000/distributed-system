@@ -18,6 +18,8 @@ export const QUEUES = {
   REPORT_BUILD: "report:build",
   /** this service: writes the notification outbox. */
   NOTIFICATION_SEND: "notification:send",
+  /** document-worker (Python BullMQ): drops documents past retention. */
+  DOCUMENT_GC: "document:gc",
   /** this service: repeatable housekeeping. */
   MAINTENANCE: "maintenance",
 } as const;

@@ -1,11 +1,15 @@
-FROM python:3.11-slim
+FROM ghcr.io/astral-sh/uv:python3.11-bookworm-slim
 
 WORKDIR /app
 
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+# Manifests only, so a source edit does not invalidate the dependency layer.
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev
 
-COPY . .
+COPY app ./app
+
+ENV PATH="/app/.venv/bin:$PATH"
 
 EXPOSE 3004
-CMD ["python", "main.py"]
+# compose overrides this for the worker (python -m app.worker).
+CMD ["uv", "run", "--frozen", "--no-dev", "python", "-m", "app.main"]

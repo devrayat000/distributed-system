@@ -42,6 +42,12 @@ async function runMaintenance(job: Job) {
       await enqueue(QUEUES.REPORT_BUILD, { reportType: "ar_aging" });
       return { queued: "ar_aging" };
 
+    case "document_gc":
+      // Retention is enforced by whoever owns the bucket, which is the
+      // document service.
+      await enqueue(QUEUES.DOCUMENT_GC, {});
+      return { queued: "document_gc" };
+
     default:
       throw new Error(`unknown maintenance task: ${task}`);
   }
@@ -57,7 +63,12 @@ export async function registerSchedules() {
     { pattern: "0 2 * * *" },
     { name: QUEUES.MAINTENANCE, data: { task: "ar_aging" } },
   );
-  console.log("[jobs-service] scheduled nightly-ar-aging (0 2 * * *)");
+  await queue(QUEUES.MAINTENANCE).upsertJobScheduler(
+    "weekly-document-gc",
+    { pattern: "30 3 * * 0" },
+    { name: QUEUES.MAINTENANCE, data: { task: "document_gc" } },
+  );
+  console.log("[jobs-service] scheduled nightly-ar-aging and weekly-document-gc");
 }
 
 export function startWorkers() {

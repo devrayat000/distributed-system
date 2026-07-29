@@ -1,9 +1,0 @@
-fastapi>=0.110.0
-uvicorn>=0.28.0
-sqlalchemy>=2.0.28
-sqlmodel>=0.0.16
-psycopg2-binary>=2.9.9
-arq>=0.25.0
-reportlab>=4.1.0
-pydantic>=2.6.4
-redis>=5.0.3
