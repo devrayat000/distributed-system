@@ -1,0 +1,268 @@
+import * as React from "react";
+import { Link, useParams } from "react-router";
+import { api, downloadFile } from "~/lib/api";
+import { DataTable } from "~/components/data-table";
+import {
+  Button,
+  Card,
+  CardBody,
+  CardHeader,
+  ErrorNote,
+  Modal,
+  PageHeader,
+  Skeleton,
+  StatusBadge,
+} from "~/components/ui";
+import { date, money } from "~/lib/format";
+
+interface InvoiceLine {
+  id: string;
+  description: string;
+  quantity: number;
+  unit_price: number;
+  line_total: number;
+}
+
+interface Invoice {
+  id: string;
+  invoice_number: string;
+  status: string;
+  currency: string;
+  subtotal: number;
+  tax_total: number;
+  total: number;
+  amount_paid: number;
+  amount_due: number;
+  issue_date: string;
+  due_date: string;
+  notes: string | null;
+  lines?: InvoiceLine[];
+}
+
+interface RenderedDoc {
+  id: string;
+  status: string;
+}
+
+export default function InvoiceDetail() {
+  const { id } = useParams();
+
+  const [invoice, setInvoice] = React.useState<Invoice | null>(null);
+  const [doc, setDoc] = React.useState<RenderedDoc | null>(null);
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<unknown>(null);
+  const [paying, setPaying] = React.useState(false);
+
+  const load = React.useCallback(async () => {
+    if (!id) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await api.get<{ invoice: Invoice }>(`/api/v1/finance/invoices/${id}`);
+      setInvoice(data.invoice);
+
+      // The PDF comes from a background job, so it may not exist yet.
+      const docs = await api
+        .get<{ documents: RenderedDoc[] }>("/api/v1/documents", { entity_id: id })
+        .catch(() => ({ documents: [] }));
+      setDoc(docs.documents?.find((d) => d.status === "completed") ?? null);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setLoading(false);
+    }
+  }, [id]);
+
+  React.useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (loading) return <Skeleton className="h-64 w-full" />;
+  if (!invoice) return <ErrorNote error={error ?? "Invoice not found."} />;
+
+  return (
+    <div>
+      <Link to="/invoices" className="text-xs text-accent hover:underline">
+        ← All invoices
+      </Link>
+
+      <PageHeader
+        title={invoice.invoice_number}
+        description={`Issued ${date(invoice.issue_date)} · due ${date(invoice.due_date)}`}
+        actions={
+          <>
+            {doc ? (
+              <Button
+                variant="outline"
+                onClick={() =>
+                  void downloadFile(
+                    `/api/v1/documents/${doc.id}/download`,
+                    `${invoice.invoice_number}.pdf`,
+                  )
+                }
+              >
+                Download PDF
+              </Button>
+            ) : null}
+            {invoice.amount_due > 0 && invoice.status !== "draft" ? (
+              <Button variant="primary" onClick={() => setPaying(true)}>
+                Pay {money(invoice.amount_due, invoice.currency)}
+              </Button>
+            ) : null}
+          </>
+        }
+      />
+
+      <ErrorNote error={error} />
+
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card className="lg:col-span-2">
+          <CardHeader title="Line items" />
+          <DataTable
+            rows={invoice.lines ?? []}
+            emptyTitle="No lines"
+            columns={[
+              { key: "description", header: "Description", render: (r) => r.description },
+              { key: "qty", header: "Qty", align: "right", render: (r) => Number(r.quantity) },
+              {
+                key: "unit",
+                header: "Unit",
+                align: "right",
+                render: (r) => money(r.unit_price, invoice.currency),
+              },
+              {
+                key: "total",
+                header: "Amount",
+                align: "right",
+                render: (r) => (
+                  <span className="font-medium">
+                    {money(r.line_total, invoice.currency)}
+                  </span>
+                ),
+              },
+            ]}
+          />
+        </Card>
+
+        <Card>
+          <CardHeader title="Summary" />
+          <CardBody className="space-y-2 text-sm">
+            <Row label="Status" value={<StatusBadge status={invoice.status} />} />
+            <Row label="Subtotal" value={money(invoice.subtotal, invoice.currency)} />
+            <Row label="Tax" value={money(invoice.tax_total, invoice.currency)} />
+            <Row label="Total" value={money(invoice.total, invoice.currency)} />
+            <Row label="Paid" value={money(invoice.amount_paid, invoice.currency)} />
+            <div className="mt-2 border-t border-line pt-2">
+              <Row
+                label="Balance due"
+                value={
+                  <span
+                    className={`text-base font-semibold ${
+                      invoice.amount_due > 0 ? "text-warning" : "text-positive"
+                    }`}
+                  >
+                    {money(invoice.amount_due, invoice.currency)}
+                  </span>
+                }
+              />
+            </div>
+            {invoice.notes ? (
+              <p className="pt-2 text-xs whitespace-pre-wrap text-ink-3">
+                {invoice.notes}
+              </p>
+            ) : null}
+          </CardBody>
+        </Card>
+      </div>
+
+      <PayModal
+        open={paying}
+        invoice={invoice}
+        onClose={() => setPaying(false)}
+        onDone={() => {
+          setPaying(false);
+          void load();
+        }}
+      />
+    </div>
+  );
+}
+
+function Row({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <span className="text-ink-2">{label}</span>
+      <span>{value}</span>
+    </div>
+  );
+}
+
+function PayModal({
+  open,
+  invoice,
+  onClose,
+  onDone,
+}: {
+  open: boolean;
+  invoice: Invoice;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState<unknown>(null);
+
+  React.useEffect(() => {
+    if (open) setError(null);
+  }, [open]);
+
+  async function pay() {
+    setBusy(true);
+    setError(null);
+    try {
+      // No amount means settle in full; the service works out the balance so
+      // the client cannot pay a stale figure.
+      await api.post(`/api/v1/finance/invoices/${invoice.id}/pay`, {
+        payment_method: "card",
+      });
+      onDone();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={`Pay ${invoice.invoice_number}`}
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button variant="primary" onClick={pay} disabled={busy}>
+            {busy ? "Processing…" : `Pay ${money(invoice.amount_due, invoice.currency)}`}
+          </Button>
+        </>
+      }
+    >
+      <p className="text-sm text-ink-2">
+        This settles the outstanding balance of{" "}
+        <strong className="text-ink">
+          {money(invoice.amount_due, invoice.currency)}
+        </strong>
+        . A receipt is recorded against the invoice and the ledger is updated in
+        the same transaction.
+      </p>
+      <p className="mt-2 text-xs text-ink-3">
+        No payment provider is wired up in this environment; the payment is
+        recorded directly.
+      </p>
+      <div className="mt-3">
+        <ErrorNote error={error} />
+      </div>
+    </Modal>
+  );
+}
