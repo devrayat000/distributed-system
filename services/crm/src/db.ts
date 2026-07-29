@@ -1,14 +1,26 @@
 import pkg from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
+import { env } from "./env.js";
 import * as schema from "./schema.js";
 
 const { Pool } = pkg;
 
-const connectionString = process.env.DATABASE_URL || "postgres://postgres:postgrespassword@localhost:5432/erp_crm_db";
-
 export const pool = new Pool({
-  connectionString,
+  connectionString: env.databaseUrl,
   options: "-c search_path=crm_domain,public",
+  max: 10,
+  idleTimeoutMillis: 30_000,
 });
 
+pool.on("error", (err) => console.error("[crm-service] pg error:", err.message));
+
 export const db = drizzle(pool, { schema });
+
+export async function pingDatabase() {
+  try {
+    await pool.query("SELECT 1");
+    return true;
+  } catch {
+    return false;
+  }
+}

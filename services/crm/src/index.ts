@@ -1,138 +1,54 @@
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
-import { eq, and } from "drizzle-orm";
-import { db } from "./db.js";
-import { accounts, leads, deals, activities } from "./schema.js";
-import { publishDealClosedWon } from "./events.js";
+import { env } from "./env.js";
+import { pingDatabase } from "./db.js";
+import { migrate } from "./migrate.js";
+import { closeEvents, pingRedis } from "./events.js";
+import { requireTenant, type Vars } from "./lib.js";
+import { routes } from "./routes.js";
 
-const app = new Hono().basePath("/api/v1/crm");
+const app = new Hono<{ Variables: Vars }>();
 
-// Downstream Tenant Enforcement Middleware
-app.use("*", async (c, next) => {
-  const orgId = c.req.header("X-Organization-Id");
-  if (!orgId) {
-    return c.json({ error: "Missing required header: X-Organization-Id" }, 401);
+// Outside the tenant gate on purpose: a health probe has no organization, and
+// the old global middleware would have 401'd compose's healthcheck.
+app.get("/healthz", async (c) => {
+  const [database, redis] = await Promise.all([pingDatabase(), pingRedis()]);
+  const ok = database && redis;
+  return c.json({ service: "crm-service", database, redis }, ok ? 200 : 503);
+});
+
+const api = new Hono<{ Variables: Vars }>();
+api.use("*", requireTenant);
+api.route("/", routes);
+
+app.route("/api/v1/crm", api);
+
+app.notFound((c) => c.json({ error: "not found", code: "NOT_FOUND" }, 404));
+
+app.onError((err, c) => {
+  console.error("[crm-service]", err);
+  const code = (err as { code?: string }).code;
+  // Unique violation -- e.g. two quotes racing for the same number.
+  if (code === "23505") {
+    return c.json({ error: "duplicate record", code: "CONFLICT" }, 409);
   }
-  c.set("organizationId", orgId);
-  await next();
-});
-
-// Accounts API
-app.get("/accounts", async (c) => {
-  const orgId = c.get("organizationId");
-  const result = await db.select().from(accounts).where(eq(accounts.organizationId, orgId));
-  return c.json({ accounts: result });
-});
-
-app.post("/accounts", async (c) => {
-  const orgId = c.get("organizationId");
-  const { name, industry } = await c.req.json();
-  const id = `acc_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-
-  const inserted = await db.insert(accounts).values({
-    id,
-    organizationId: orgId,
-    name,
-    industry: industry || null,
-  }).returning();
-
-  return c.json({ account: inserted[0] }, 201);
-});
-
-// Leads API
-app.get("/leads", async (c) => {
-  const orgId = c.get("organizationId");
-  const result = await db.select().from(leads).where(eq(leads.organizationId, orgId));
-  return c.json({ leads: result });
-});
-
-app.post("/leads", async (c) => {
-  const orgId = c.get("organizationId");
-  const { name, email, status } = await c.req.json();
-  const id = `lead_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-
-  const inserted = await db.insert(leads).values({
-    id,
-    organizationId: orgId,
-    name,
-    email,
-    status: status || "new",
-  }).returning();
-
-  return c.json({ lead: inserted[0] }, 201);
-});
-
-// Deals API
-app.get("/deals", async (c) => {
-  const orgId = c.get("organizationId");
-  const result = await db.select().from(deals).where(eq(deals.organizationId, orgId));
-  return c.json({ deals: result });
-});
-
-app.post("/deals", async (c) => {
-  const orgId = c.get("organizationId");
-  const { accountId, title, amount, status } = await c.req.json();
-  const id = `deal_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const dealStatus = status || "qualification";
-
-  const inserted = await db.insert(deals).values({
-    id,
-    organizationId: orgId,
-    accountId: accountId || null,
-    title,
-    amount: String(amount || 0.00),
-    status: dealStatus,
-  }).returning();
-
-  const deal = inserted[0];
-
-  if (dealStatus === "closed_won") {
-    await publishDealClosedWon({
-      dealId: deal.id,
-      organizationId: orgId,
-      amount: Number(deal.amount),
-      title: deal.title,
-    });
+  // Foreign key violation -- e.g. a contact pointing at a missing account.
+  if (code === "23503") {
+    return c.json({ error: "referenced record does not exist", code: "BAD_REQUEST" }, 400);
   }
-
-  return c.json({ deal }, 201);
+  return c.json({ error: "internal error", code: "INTERNAL" }, 500);
 });
 
-app.patch("/deals/:id/status", async (c) => {
-  const orgId = c.get("organizationId");
-  const dealId = c.req.param("id");
-  const { status } = await c.req.json();
+await migrate();
 
-  const updated = await db.update(deals)
-    .set({ status, updatedAt: new Date() })
-    .where(and(eq(deals.id, dealId), eq(deals.organizationId, orgId)))
-    .returning();
-
-  if (updated.length === 0) {
-    return c.json({ error: "Deal not found" }, 404);
-  }
-
-  const deal = updated[0];
-  if (status === "closed_won") {
-    await publishDealClosedWon({
-      dealId: deal.id,
-      organizationId: orgId,
-      amount: Number(deal.amount),
-      title: deal.title,
-    });
-  }
-
-  return c.json({ deal });
-});
-
-const port = Number(process.env.PORT) || 3001;
-
-serve(
-  {
-    fetch: app.fetch,
-    port,
-  },
-  (info) => {
-    console.log(`CRM Service running on http://localhost:${info.port}`);
-  }
+const server = serve({ fetch: app.fetch, port: env.port }, (info) =>
+  console.log(`[crm-service] listening on :${info.port}`),
 );
+
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.on(signal, async () => {
+    server.close();
+    await closeEvents();
+    process.exit(0);
+  });
+}

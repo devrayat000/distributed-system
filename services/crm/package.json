@@ -1,24 +1,26 @@
 {
   "name": "crm-service",
+  "private": true,
   "type": "module",
-  "main": "./dist/index.js",
+  "main": "./src/index.ts",
   "scripts": {
     "dev": "bun --watch run src/index.ts",
-    "build": "bun build --target=node src/index.ts --minify --outdir ./dist",
-    "start": "bun dist/index.js",
-    "db:push": "drizzle-kit push"
+    "start": "bun run src/index.ts",
+    "build": "bun build --target=bun src/index.ts --outdir ./dist",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@hono/node-server": "^2.0.12",
+    "bullmq": "^5.81.2",
     "drizzle-orm": "^0.45.2",
     "hono": "^4.12.32",
-    "ioredis": "^5.4.1",
-    "pg": "^8.22.0"
+    "ioredis": "^5.11.1",
+    "pg": "^8.22.0",
+    "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@types/node": "^20.11.0",
-    "@types/pg": "^8.11.0",
-    "drizzle-kit": "^0.31.4",
-    "typescript": "^5.3.3"
+    "@types/node": "^22.10.2",
+    "@types/pg": "^8.11.10",
+    "typescript": "^5.9.3"
   }
 }

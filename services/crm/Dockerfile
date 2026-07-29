@@ -1,20 +1,12 @@
-FROM oven/bun:1-alpine AS builder
+FROM docker.io/oven/bun:1-alpine
 
 WORKDIR /app
 
-COPY package.json tsconfig.json drizzle.config.ts ./
+COPY package.json ./
 RUN bun install
 
 COPY src ./src
-RUN bun run build
-
-FROM oven/bun:1-alpine AS runner
-
-WORKDIR /app
-COPY package.json ./
-RUN bun install --production
-
-COPY --from=builder /app/dist ./dist
 
 EXPOSE 3001
-CMD ["bun", "dist/index.js"]
+# src/index.ts applies the crm_domain DDL before it binds the port.
+CMD ["bun", "run", "src/index.ts"]
