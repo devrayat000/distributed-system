@@ -2,7 +2,7 @@ FROM oven/bun:1-alpine AS builder
 
 WORKDIR /app
 
-COPY package.json tsconfig.json react-router.config.ts vite.config.ts ./
+COPY package.json tsconfig.json react-router.config.ts vite.config.ts components.json ./
 RUN bun install
 
 COPY app ./app
