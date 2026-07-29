@@ -9,7 +9,7 @@ providers:
     filename: "/etc/traefik/dynamic.yml"
     watch: true
   docker:
-    endpoint: "unix:///run/user/1000/podman/podman.sock"
+    endpoint: "unix:///var/run/docker.sock"
     exposedByDefault: false
 
 log:

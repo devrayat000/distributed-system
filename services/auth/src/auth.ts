@@ -3,12 +3,10 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { jwt } from "better-auth/plugins/jwt";
 import { admin } from "better-auth/plugins/admin";
 import { organization } from "better-auth/plugins/organization";
-import { db, pool } from "./db.js";
+import { pool } from "./db.js";
 
 export const auth = betterAuth({
-  database: drizzleAdapter(db, {
-    provider: "pg",
-  }),
+  database: pool,
   plugins: [
     jwt({
       jwks: {
@@ -23,7 +21,9 @@ export const auth = betterAuth({
         admin: { permissions: ["*"] },
         accountant: { permissions: ["finance:read", "finance:write"] },
         sales_rep: { permissions: ["crm:read", "crm:write"] },
-        inventory_manager: { permissions: ["inventory:read", "inventory:write"] },
+        inventory_manager: {
+          permissions: ["inventory:read", "inventory:write"],
+        },
       },
     }),
   ],
