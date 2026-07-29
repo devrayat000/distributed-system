@@ -4,14 +4,5 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [tailwindcss(), reactRouter()],
-  resolve: {
-    tsconfigPaths: true,
-  },
-  ssr: {
-    noExternal: ["recharts"],
-  },
-  server: {
-    port: 3005,
-    host: true,
-  },
+  server: { port: 3005, host: true },
 });

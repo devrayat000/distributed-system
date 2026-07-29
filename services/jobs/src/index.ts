@@ -130,6 +130,34 @@ api.post("/queues/:queue/jobs/:jobId/retry", async (c) => {
   return c.json({ ok: true, jobId: job.id });
 });
 
+/**
+ * Ask for a report.
+ *
+ * Rendering is slow and can fail, so this hands the work to the Python worker
+ * through BullMQ rather than blocking the request on ReportLab.
+ */
+api.post("/reports", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as {
+    reportType?: string;
+    params?: Record<string, unknown>;
+  } | null;
+
+  const allowed = ["ar_aging", "sales_pipeline", "stock_valuation"];
+  const reportType = body?.reportType ?? "";
+  if (!allowed.includes(reportType)) {
+    return c.json({ error: `unknown report: ${reportType}` }, 400);
+  }
+
+  const jobId = await enqueue(QUEUES.REPORT_BUILD, {
+    organizationId: c.get("organizationId"),
+    reportType,
+    params: body?.params ?? {},
+    requestedBy: c.req.header("X-User-Email") ?? undefined,
+  });
+
+  return c.json({ queued: true, jobId }, 202);
+});
+
 api.get("/notifications", async (c) =>
   c.json({
     notifications: await listNotifications(
