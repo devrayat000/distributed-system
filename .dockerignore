@@ -1,0 +1,19 @@
+# The Node/Bun services build from the repository root so the workspace
+# lockfile resolves; keep the context small.
+**/node_modules
+**/dist
+**/build
+**/.react-router
+**/.turbo
+**/.venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.ruff_cache
+**/coverage
+.git
+.github
+**/.env
+**/.env.local
+*.md
+!PROJECT_SPEC.md

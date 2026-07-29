@@ -3,14 +3,27 @@
   "private": true,
   "workspaces": [
     "apps/*",
-    "services/*"
+    "services/auth",
+    "services/crm",
+    "services/jobs"
   ],
   "scripts": {
     "dev": "turbo dev",
     "build": "turbo build",
-    "db:push": "turbo db:push"
+    "typecheck": "turbo typecheck",
+    "lint": "turbo lint",
+    "test": "turbo test",
+    "db:push": "turbo db:push",
+    "db:migrate": "turbo db:migrate",
+    "seed": "bun run scripts/seed.ts",
+    "up": "podman compose up -d --build",
+    "down": "podman compose down",
+    "logs": "podman compose logs -f",
+    "smoke": "bun run scripts/smoke.ts"
   },
   "devDependencies": {
-    "turbo": "^2.10.7"
-  }
+    "turbo": "^2.10.7",
+    "typescript": "^5.9.3"
+  },
+  "packageManager": "bun@1.3.12"
 }
