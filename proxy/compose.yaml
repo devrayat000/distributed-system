@@ -1,9 +1,0 @@
-services:
-  proxy:
-    image: docker.io/traefik:latest
-    ports:
-      - "8080:80"
-      - "8443:443"
-    volumes:
-      - ./traefik.yml:/etc/traefik/traefik.yml
-      - /var/run/docker.sock:/var/run/docker.sock

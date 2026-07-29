@@ -1,0 +1,159 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: docker.io/library/postgres:16-alpine
+    container_name: postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgrespassword
+      POSTGRES_DB: erp_crm_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d erp_crm_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: docker.io/library/redis:7-alpine
+    container_name: redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  traefik:
+    image: docker.io/library/traefik:v3.0
+    container_name: traefik_gateway
+    ports:
+      - "8080:80"
+      - "8443:443"
+      - "8081:8080" # Dashboard
+    volumes:
+      - ./proxy/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./proxy/dynamic.yml:/etc/traefik/dynamic.yml:ro
+    depends_on:
+      - postgres
+      - redis
+
+  auth-service:
+    build:
+      context: ./services/auth
+      dockerfile: Dockerfile
+    container_name: auth_service
+    environment:
+      PORT: 3000
+      DATABASE_URL: postgres://postgres:postgrespassword@postgres:5432/erp_crm_db
+      REDIS_URL: redis://redis:6379
+      BETTER_AUTH_SECRET: supersecretauthkey1234567890
+      BETTER_AUTH_URL: http://localhost:8080
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  crm-service:
+    build:
+      context: ./services/crm
+      dockerfile: Dockerfile
+    container_name: crm_service
+    environment:
+      PORT: 3001
+      DATABASE_URL: postgres://postgres:postgrespassword@postgres:5432/erp_crm_db
+      REDIS_URL: redis://redis:6379
+    ports:
+      - "3001:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  inventory-service:
+    build:
+      context: ./services/inventory
+      dockerfile: Dockerfile
+    container_name: inventory_service
+    environment:
+      PORT: 3002
+      DATABASE_URL: postgres://postgres:postgrespassword@postgres:5432/erp_crm_db
+      REDIS_URL: redis:6379
+    ports:
+      - "3002:3002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  finance-service:
+    build:
+      context: ./services/finance
+      dockerfile: Dockerfile
+    container_name: finance_service
+    environment:
+      PORT: 3003
+      DATABASE_URL: postgres://postgres:postgrespassword@postgres:5432/erp_crm_db
+      REDIS_URL: redis:6379
+    ports:
+      - "3003:3003"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  document-service:
+    build:
+      context: ./services/document
+      dockerfile: Dockerfile
+    container_name: document_service
+    environment:
+      PORT: 3004
+      DATABASE_URL: postgresql://postgres:postgrespassword@postgres:5432/erp_crm_db
+      REDIS_URL: redis://redis:6379
+    ports:
+      - "3004:3004"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  ops-dashboard:
+    build:
+      context: ./apps/ops-dashboard
+      dockerfile: Dockerfile
+    container_name: ops_dashboard
+    environment:
+      PORT: 3005
+    ports:
+      - "3005:3005"
+    depends_on:
+      - auth-service
+
+  client-portal:
+    build:
+      context: ./apps/client-portal
+      dockerfile: Dockerfile
+    container_name: client_portal
+    environment:
+      PORT: 3006
+    ports:
+      - "3006:3006"
+    depends_on:
+      - auth-service
+
+volumes:
+  postgres_data:
+  redis_data:

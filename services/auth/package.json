@@ -5,17 +5,20 @@
   "scripts": {
     "dev": "bun --watch run src/index.ts",
     "build": "bun build --target=node src/index.ts --minify --outdir ./dist",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "db:push": "drizzle-kit push"
   },
   "dependencies": {
     "@hono/node-server": "^2.0.12",
     "better-auth": "^1.6.25",
+    "drizzle-orm": "^0.38.3",
     "hono": "^4.12.32",
     "pg": "^8.22.0"
   },
   "devDependencies": {
     "@types/node": "^26.1.1",
     "@types/pg": "^8.20.0",
+    "drizzle-kit": "^0.30.1",
     "tsx": "^4.23.0",
     "typescript": "^7.0.2"
   }

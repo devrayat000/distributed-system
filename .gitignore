@@ -1,3 +1,8 @@
-/node_modules/
-/dist/
-/build/
+node_modules/
+.next/
+dist/
+__pycache__/
+*.pyc
+.env
+drizzle/
+/tmp/docs

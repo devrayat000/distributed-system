@@ -1,0 +1,103 @@
+http:
+  middlewares:
+    # Header Sanitization Middleware: Strip untrusted client-supplied identity headers
+    strip-identity-headers:
+      headers:
+        customRequestHeaders:
+          X-Organization-Id: ""
+          X-User-Id: ""
+          X-Organization-Role: ""
+
+  routers:
+    # Public Auth endpoints & JWKS
+    auth-router:
+      rule: "PathPrefix(`/api/v1/auth`) || Path(`/.well-known/jwks.json`)"
+      service: auth-service
+      entryPoints:
+        - web
+
+    # Protected CRM API
+    crm-router:
+      rule: "PathPrefix(`/api/v1/crm`)"
+      service: crm-service
+      middlewares:
+        - strip-identity-headers
+      entryPoints:
+        - web
+
+    # Protected Inventory API
+    inventory-router:
+      rule: "PathPrefix(`/api/v1/inventory`)"
+      service: inventory-service
+      middlewares:
+        - strip-identity-headers
+      entryPoints:
+        - web
+
+    # Protected Finance API
+    finance-router:
+      rule: "PathPrefix(`/api/v1/finance`)"
+      service: finance-service
+      middlewares:
+        - strip-identity-headers
+      entryPoints:
+        - web
+
+    # Protected Document API
+    document-router:
+      rule: "PathPrefix(`/api/v1/documents`)"
+      service: document-service
+      middlewares:
+        - strip-identity-headers
+      entryPoints:
+        - web
+
+    # Ops Dashboard Frontend
+    ops-dashboard-router:
+      rule: "PathPrefix(`/app`)"
+      service: ops-dashboard-service
+      entryPoints:
+        - web
+
+    # Client Portal Frontend
+    client-portal-router:
+      rule: "PathPrefix(`/portal`)"
+      service: client-portal-service
+      entryPoints:
+        - web
+
+  services:
+    auth-service:
+      loadBalancer:
+        servers:
+          - url: "http://auth-service:3000"
+
+    crm-service:
+      loadBalancer:
+        servers:
+          - url: "http://crm-service:3001"
+
+    inventory-service:
+      loadBalancer:
+        servers:
+          - url: "http://inventory-service:3002"
+
+    finance-service:
+      loadBalancer:
+        servers:
+          - url: "http://finance-service:3003"
+
+    document-service:
+      loadBalancer:
+        servers:
+          - url: "http://document-service:3004"
+
+    ops-dashboard-service:
+      loadBalancer:
+        servers:
+          - url: "http://ops-dashboard:3005"
+
+    client-portal-service:
+      loadBalancer:
+        servers:
+          - url: "http://client-portal:3006"
