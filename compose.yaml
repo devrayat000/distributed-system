@@ -1,9 +1,42 @@
-version: '3.8'
+# =============================================================================
+#  B2B Lead-to-Cash ERP & CRM -- rootless Podman Compose orchestration
+# =============================================================================
+#  podman machine set --memory 4096 --cpus 4   (one-time, machine stopped)
+#  podman machine start
+#  podman compose up -d --build
+#
+#  Traefik uses the file provider only, so no container socket is mounted --
+#  which is also what makes this compose file work unchanged on a Windows
+#  podman machine, where ${XDG_RUNTIME_DIR} does not exist.
+# =============================================================================
+
+name: erp-crm
+
+x-redis-url: &redis_url redis://redis:6379
+
+x-service-defaults: &service_defaults
+  userns_mode: keep-id
+  networks: [erp_net]
+  restart: unless-stopped
+
+networks:
+  erp_net:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
 
 services:
+  # ---------------------------------------------------------------------------
+  # Data layer
+  # ---------------------------------------------------------------------------
   postgres:
     image: docker.io/library/postgres:16-alpine
     container_name: postgres
+    networks: [erp_net]
+    restart: unless-stopped
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgrespassword
@@ -12,110 +45,151 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init-schemas.sql:/docker-entrypoint-initdb.d/01-init-schemas.sql:ro
     deploy:
       resources:
-        limits:
-          cpus: '0.50'
-          memory: 256M
-        reservations:
-          cpus: '0.10'
-          memory: 64M
+        limits: { cpus: '1.00', memory: 512M }
+        reservations: { cpus: '0.10', memory: 128M }
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d erp_crm_db"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
+  # noeviction is required by BullMQ -- an evicted job key silently loses work.
   redis:
     image: docker.io/library/redis:7-alpine
     container_name: redis
+    networks: [erp_net]
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     ports:
       - "6379:6379"
     volumes:
       - redis_data:/data
     deploy:
       resources:
-        limits:
-          cpus: '0.25'
-          memory: 128M
-        reservations:
-          cpus: '0.05'
-          memory: 32M
+        limits: { cpus: '0.50', memory: 256M }
+        reservations: { cpus: '0.05', memory: 32M }
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
+  # Rendered PDFs and CSV exports. Replaces the ephemeral /tmp/docs that was
+  # lost on every document-service restart and unreachable from other services.
+  minio:
+    image: docker.io/minio/minio:latest
+    container_name: minio
+    networks: [erp_net]
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"   # web console
+    volumes:
+      - minio_data:/data
+    deploy:
+      resources:
+        limits: { cpus: '0.50', memory: 384M }
+        reservations: { cpus: '0.05', memory: 64M }
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  # ---------------------------------------------------------------------------
+  # Edge
+  # ---------------------------------------------------------------------------
   traefik:
-    image: docker.io/library/traefik:v3.0
+    image: docker.io/library/traefik:v3.3
     container_name: traefik_gateway
-    userns_mode: keep-id
+    networks: [erp_net]
+    restart: unless-stopped
     ports:
       - "80:80"
-      - "8080:8080" # Dashboard
+      - "8080:8080"   # dashboard
     volumes:
       - ./proxy/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./proxy/dynamic.yml:/etc/traefik/dynamic.yml:ro
-      - ${XDG_RUNTIME_DIR}/podman/podman.sock:/var/run/docker.sock:ro
     deploy:
       resources:
-        limits:
-          cpus: '0.25'
-          memory: 128M
-        reservations:
-          cpus: '0.05'
-          memory: 32M
+        limits: { cpus: '0.50', memory: 192M }
+        reservations: { cpus: '0.05', memory: 32M }
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     depends_on:
-      - postgres
-      - redis
+      auth-service:
+        condition: service_healthy
 
+  # ---------------------------------------------------------------------------
+  # Services
+  # ---------------------------------------------------------------------------
   auth-service:
+    <<: *service_defaults
     build:
       context: ./services/auth
       dockerfile: Dockerfile
     container_name: auth_service
-    userns_mode: keep-id
     environment:
       PORT: 3000
-      DATABASE_URL: postgres://postgres:postgrespassword@postgres:5432/erp_crm_db
-      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgres://auth_service:auth_dev_password@postgres:5432/erp_crm_db
+      REDIS_URL: *redis_url
       BETTER_AUTH_SECRET: supersecretauthkey1234567890
       BETTER_AUTH_URL: http://api.kabbo.localhost
+      # `iss` claim -- the internal DNS name, so Traefik can prefetch the JWKS
+      # straight from the service instead of looping back through itself.
+      JWT_ISSUER: http://auth-service:3000
+      JWT_AUDIENCE: api.kabbo.localhost
+      COOKIE_DOMAIN: kabbo.localhost
+      TRUSTED_ORIGINS: http://kabbo.localhost,http://portal.kabbo.localhost,http://localhost:3005,http://localhost:3006
     ports:
       - "3000:3000"
     deploy:
       resources:
-        limits:
-          cpus: '0.25'
-          memory: 192M
-        reservations:
-          cpus: '0.05'
-          memory: 64M
+        limits: { cpus: '0.50', memory: 320M }
+        reservations: { cpus: '0.05', memory: 64M }
+    healthcheck:
+      test: ["CMD", "bun", "-e", "const r = await fetch('http://127.0.0.1:3000/healthz'); process.exit(r.ok ? 0 : 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
     depends_on:
       postgres:
         condition: service_healthy
 
   crm-service:
+    <<: *service_defaults
     build:
       context: ./services/crm
       dockerfile: Dockerfile
     container_name: crm_service
-    userns_mode: keep-id
     environment:
       PORT: 3001
-      DATABASE_URL: postgres://postgres:postgrespassword@postgres:5432/erp_crm_db
-      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgres://crm_service:crm_dev_password@postgres:5432/erp_crm_db
+      REDIS_URL: *redis_url
+      INTERNAL_TOKEN: internal-service-token-dev
     ports:
       - "3001:3001"
     deploy:
       resources:
-        limits:
-          cpus: '0.25'
-          memory: 192M
-        reservations:
-          cpus: '0.05'
-          memory: 64M
+        limits: { cpus: '0.50', memory: 288M }
+        reservations: { cpus: '0.05', memory: 64M }
+    healthcheck:
+      test: ["CMD", "bun", "-e", "const r = await fetch('http://127.0.0.1:3001/healthz'); process.exit(r.ok ? 0 : 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
     depends_on:
       postgres:
         condition: service_healthy
@@ -123,25 +197,29 @@ services:
         condition: service_healthy
 
   inventory-service:
+    <<: *service_defaults
     build:
       context: ./services/inventory
       dockerfile: Dockerfile
     container_name: inventory_service
-    userns_mode: keep-id
     environment:
       PORT: 3002
-      DATABASE_URL: postgres://postgres:postgrespassword@postgres:5432/erp_crm_db
-      REDIS_URL: redis:6379
+      DATABASE_URL: postgres://inventory_service:inventory_dev_password@postgres:5432/erp_crm_db?sslmode=disable
+      REDIS_URL: *redis_url
+      JOBS_SERVICE_URL: http://jobs-service:3007
+      INTERNAL_TOKEN: internal-service-token-dev
     ports:
       - "3002:3002"
     deploy:
       resources:
-        limits:
-          cpus: '0.25'
-          memory: 128M
-        reservations:
-          cpus: '0.05'
-          memory: 32M
+        limits: { cpus: '0.50', memory: 192M }
+        reservations: { cpus: '0.05', memory: 32M }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3002/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
     depends_on:
       postgres:
         condition: service_healthy
@@ -149,25 +227,29 @@ services:
         condition: service_healthy
 
   finance-service:
+    <<: *service_defaults
     build:
       context: ./services/finance
       dockerfile: Dockerfile
     container_name: finance_service
-    userns_mode: keep-id
     environment:
       PORT: 3003
-      DATABASE_URL: postgres://postgres:postgrespassword@postgres:5432/erp_crm_db
-      REDIS_URL: redis:6379
+      DATABASE_URL: postgres://finance_service:finance_dev_password@postgres:5432/erp_crm_db?sslmode=disable
+      REDIS_URL: *redis_url
+      JOBS_SERVICE_URL: http://jobs-service:3007
+      INTERNAL_TOKEN: internal-service-token-dev
     ports:
       - "3003:3003"
     deploy:
       resources:
-        limits:
-          cpus: '0.25'
-          memory: 128M
-        reservations:
-          cpus: '0.05'
-          memory: 32M
+        limits: { cpus: '0.50', memory: 192M }
+        reservations: { cpus: '0.05', memory: 32M }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3003/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
     depends_on:
       postgres:
         condition: service_healthy
@@ -175,73 +257,140 @@ services:
         condition: service_healthy
 
   document-service:
+    <<: *service_defaults
     build:
       context: ./services/document
       dockerfile: Dockerfile
     container_name: document_service
-    userns_mode: keep-id
+    command: ["uv", "run", "--frozen", "--no-dev", "python", "-m", "app.main"]
     environment:
       PORT: 3004
-      DATABASE_URL: postgresql://postgres:postgrespassword@postgres:5432/erp_crm_db
-      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgresql://document_service:document_dev_password@postgres:5432/erp_crm_db
+      REDIS_URL: *redis_url
+      S3_ENDPOINT: http://minio:9000
+      S3_ACCESS_KEY: minioadmin
+      S3_SECRET_KEY: minioadmin
+      S3_BUCKET: erp-documents
     ports:
       - "3004:3004"
     deploy:
       resources:
-        limits:
-          cpus: '0.50'
-          memory: 256M
-        reservations:
-          cpus: '0.10'
-          memory: 64M
+        limits: { cpus: '0.50', memory: 384M }
+        reservations: { cpus: '0.10', memory: 96M }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3004/healthz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  # Same image as document-service, different entrypoint: a BullMQ Worker
+  # (official `bullmq` PyPI package) draining pdf:generate and report:build.
+  document-worker:
+    <<: *service_defaults
+    build:
+      context: ./services/document
+      dockerfile: Dockerfile
+    container_name: document_worker
+    command: ["uv", "run", "--frozen", "--no-dev", "python", "-m", "app.worker"]
+    environment:
+      DATABASE_URL: postgresql://document_service:document_dev_password@postgres:5432/erp_crm_db
+      REDIS_URL: *redis_url
+      S3_ENDPOINT: http://minio:9000
+      S3_ACCESS_KEY: minioadmin
+      S3_SECRET_KEY: minioadmin
+      S3_BUCKET: erp-documents
+      WORKER_CONCURRENCY: 4
+    deploy:
+      resources:
+        limits: { cpus: '0.50', memory: 384M }
+        reservations: { cpus: '0.10', memory: 96M }
+    depends_on:
+      document-service:
+        condition: service_healthy
+
+  # Owns every BullMQ queue definition, the Node-side workers, the repeatable
+  # (cron) jobs, the Redis Streams -> BullMQ bridge, and the internal enqueue
+  # API the Go services call, since Go has no BullMQ client.
+  # Deliberately has no public Traefik router.
+  jobs-service:
+    <<: *service_defaults
+    build:
+      context: ./services/jobs
+      dockerfile: Dockerfile
+    container_name: jobs_service
+    environment:
+      PORT: 3007
+      DATABASE_URL: postgres://jobs_service:jobs_dev_password@postgres:5432/erp_crm_db
+      REDIS_URL: *redis_url
+      INTERNAL_TOKEN: internal-service-token-dev
+      WORKER_CONCURRENCY: 5
+    ports:
+      - "3007:3007"
+    deploy:
+      resources:
+        limits: { cpus: '0.50', memory: 320M }
+        reservations: { cpus: '0.05', memory: 64M }
+    healthcheck:
+      test: ["CMD", "bun", "-e", "const r = await fetch('http://127.0.0.1:3007/healthz'); process.exit(r.ok ? 0 : 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
 
+  # ---------------------------------------------------------------------------
+  # Frontends (static SPA builds behind nginx)
+  # ---------------------------------------------------------------------------
   ops-dashboard:
+    <<: *service_defaults
     build:
       context: ./apps/ops-dashboard
       dockerfile: Dockerfile
     container_name: ops_dashboard
-    userns_mode: keep-id
-    environment:
-      PORT: 3005
     ports:
       - "3005:3005"
     deploy:
       resources:
-        limits:
-          cpus: '0.25'
-          memory: 192M
-        reservations:
-          cpus: '0.05'
-          memory: 64M
+        limits: { cpus: '0.25', memory: 96M }
+        reservations: { cpus: '0.05', memory: 16M }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3005/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     depends_on:
-      - auth-service
+      auth-service:
+        condition: service_healthy
 
   client-portal:
+    <<: *service_defaults
     build:
       context: ./apps/client-portal
       dockerfile: Dockerfile
     container_name: client_portal
-    userns_mode: keep-id
-    environment:
-      PORT: 3006
     ports:
       - "3006:3006"
     deploy:
       resources:
-        limits:
-          cpus: '0.25'
-          memory: 192M
-        reservations:
-          cpus: '0.05'
-          memory: 64M
+        limits: { cpus: '0.25', memory: 96M }
+        reservations: { cpus: '0.05', memory: 16M }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3006/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     depends_on:
-      - auth-service
-
-volumes:
-  postgres_data:
-  redis_data:
+      auth-service:
+        condition: service_healthy
