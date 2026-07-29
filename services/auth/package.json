@@ -1,0 +1,22 @@
+{
+  "name": "auth",
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "dev": "bun --watch run src/index.ts",
+    "build": "bun build --target=node src/index.ts --minify --outdir ./dist",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.0.12",
+    "better-auth": "^1.6.25",
+    "hono": "^4.12.32",
+    "pg": "^8.22.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.1",
+    "@types/pg": "^8.20.0",
+    "tsx": "^4.23.0",
+    "typescript": "^7.0.2"
+  }
+}
