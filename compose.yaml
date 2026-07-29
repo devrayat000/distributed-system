@@ -12,6 +12,14 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    deploy:
+      resources:
+        limits:
+          cpus: '0.50'
+          memory: 256M
+        reservations:
+          cpus: '0.10'
+          memory: 64M
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d erp_crm_db"]
       interval: 5s
@@ -25,6 +33,14 @@ services:
       - "6379:6379"
     volumes:
       - redis_data:/data
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 128M
+        reservations:
+          cpus: '0.05'
+          memory: 32M
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -34,6 +50,7 @@ services:
   traefik:
     image: docker.io/library/traefik:v3.0
     container_name: traefik_gateway
+    userns_mode: keep-id
     ports:
       - "8080:80"
       - "8443:443"
@@ -41,6 +58,15 @@ services:
     volumes:
       - ./proxy/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./proxy/dynamic.yml:/etc/traefik/dynamic.yml:ro
+      - ${XDG_RUNTIME_DIR}/podman/podman.sock:/run/user/1000/podman/podman.sock:ro
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 128M
+        reservations:
+          cpus: '0.05'
+          memory: 32M
     depends_on:
       - postgres
       - redis
@@ -50,6 +76,7 @@ services:
       context: ./services/auth
       dockerfile: Dockerfile
     container_name: auth_service
+    userns_mode: keep-id
     environment:
       PORT: 3000
       DATABASE_URL: postgres://postgres:postgrespassword@postgres:5432/erp_crm_db
@@ -58,6 +85,14 @@ services:
       BETTER_AUTH_URL: http://localhost:8080
     ports:
       - "3000:3000"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 192M
+        reservations:
+          cpus: '0.05'
+          memory: 64M
     depends_on:
       postgres:
         condition: service_healthy
@@ -67,12 +102,21 @@ services:
       context: ./services/crm
       dockerfile: Dockerfile
     container_name: crm_service
+    userns_mode: keep-id
     environment:
       PORT: 3001
       DATABASE_URL: postgres://postgres:postgrespassword@postgres:5432/erp_crm_db
       REDIS_URL: redis://redis:6379
     ports:
       - "3001:3001"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 192M
+        reservations:
+          cpus: '0.05'
+          memory: 64M
     depends_on:
       postgres:
         condition: service_healthy
@@ -84,12 +128,21 @@ services:
       context: ./services/inventory
       dockerfile: Dockerfile
     container_name: inventory_service
+    userns_mode: keep-id
     environment:
       PORT: 3002
       DATABASE_URL: postgres://postgres:postgrespassword@postgres:5432/erp_crm_db
       REDIS_URL: redis:6379
     ports:
       - "3002:3002"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 128M
+        reservations:
+          cpus: '0.05'
+          memory: 32M
     depends_on:
       postgres:
         condition: service_healthy
@@ -101,12 +154,21 @@ services:
       context: ./services/finance
       dockerfile: Dockerfile
     container_name: finance_service
+    userns_mode: keep-id
     environment:
       PORT: 3003
       DATABASE_URL: postgres://postgres:postgrespassword@postgres:5432/erp_crm_db
       REDIS_URL: redis:6379
     ports:
       - "3003:3003"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 128M
+        reservations:
+          cpus: '0.05'
+          memory: 32M
     depends_on:
       postgres:
         condition: service_healthy
@@ -118,12 +180,21 @@ services:
       context: ./services/document
       dockerfile: Dockerfile
     container_name: document_service
+    userns_mode: keep-id
     environment:
       PORT: 3004
       DATABASE_URL: postgresql://postgres:postgrespassword@postgres:5432/erp_crm_db
       REDIS_URL: redis://redis:6379
     ports:
       - "3004:3004"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.50'
+          memory: 256M
+        reservations:
+          cpus: '0.10'
+          memory: 64M
     depends_on:
       postgres:
         condition: service_healthy
@@ -135,10 +206,19 @@ services:
       context: ./apps/ops-dashboard
       dockerfile: Dockerfile
     container_name: ops_dashboard
+    userns_mode: keep-id
     environment:
       PORT: 3005
     ports:
       - "3005:3005"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 192M
+        reservations:
+          cpus: '0.05'
+          memory: 64M
     depends_on:
       - auth-service
 
@@ -147,10 +227,19 @@ services:
       context: ./apps/client-portal
       dockerfile: Dockerfile
     container_name: client_portal
+    userns_mode: keep-id
     environment:
       PORT: 3006
     ports:
       - "3006:3006"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 192M
+        reservations:
+          cpus: '0.05'
+          memory: 64M
     depends_on:
       - auth-service
 

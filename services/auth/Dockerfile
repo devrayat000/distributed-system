@@ -1,20 +1,20 @@
-FROM node:20-alpine AS builder
+FROM oven/bun:1-alpine AS builder
 
 WORKDIR /app
 
-COPY package.json tsconfig.json ./
-RUN npm install
+COPY package.json tsconfig.json drizzle.config.ts ./
+RUN bun install --frozen-lockfile || bun install
 
 COPY src ./src
-RUN npm run build
+RUN bun run build
 
-FROM node:20-alpine AS runner
+FROM oven/bun:1-alpine AS runner
 
 WORKDIR /app
 COPY package.json ./
-RUN npm install --only=production
+RUN bun install --production
 
 COPY --from=builder /app/dist ./dist
 
 EXPOSE 3000
-CMD ["node", "dist/index.js"]
+CMD ["bun", "dist/index.js"]
