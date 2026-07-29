@@ -2,20 +2,16 @@ FROM oven/bun:1-alpine AS builder
 
 WORKDIR /app
 
-COPY package.json tsconfig.json react-router.config.ts vite.config.ts ./
+COPY package.json tsconfig.json react-router.config.ts vite.config.ts components.json ./
 RUN bun install
 
 COPY app ./app
 RUN bun run build
 
-FROM oven/bun:1-alpine AS runner
+FROM docker.io/library/nginx:alpine AS runner
 
-WORKDIR /app
-COPY package.json ./
-RUN bun install --production
-
-COPY --from=builder /app/build ./build
-COPY react-router.config.ts vite.config.ts ./
+COPY --from=builder /app/build/client /usr/share/nginx/html
+COPY nginx.conf /etc/nginx/conf.d/default.conf
 
 EXPOSE 3006
-CMD ["bun", "run", "start"]
+CMD ["nginx", "-g", "daemon off;"]

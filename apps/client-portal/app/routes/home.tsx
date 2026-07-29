@@ -1,21 +1,28 @@
-import React, { useEffect, useState } from "react";
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "../components/ui/card";
-import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "../components/ui/table";
-import { Badge } from "../components/ui/badge";
-import { Button } from "../components/ui/button";
+import React, { Suspense } from "react";
+import type { Route } from "./+types/home";
+import { fetchClientInvoices, approveInvoicePayment, type Invoice } from "~/services/portal.service";
+import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "~/components/ui/card";
+import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "~/components/ui/table";
+import { Badge } from "~/components/ui/badge";
+import { Button } from "~/components/ui/button";
 import { FileText, Download, CheckCircle, CreditCard, ShieldCheck } from "lucide-react";
 
-export default function Home() {
-  const [invoices, setInvoices] = useState<any[]>([]);
+export async function clientLoader({ request }: Route.ClientLoaderArgs) {
+  const invoices = await fetchClientInvoices();
+  return { invoices };
+}
 
-  useEffect(() => {
-    fetch("http://api.kabbo.localhost/api/v1/finance/invoices", {
-      headers: { "X-Organization-Id": "org_demo_123" }
-    })
-      .then(res => res.json())
-      .then(data => setInvoices(data.invoices || []))
-      .catch(console.error);
-  }, []);
+clientLoader.hydrate = true;
+
+export async function clientAction({ request }: Route.ClientActionArgs) {
+  const formData = await request.formData();
+  const invoiceId = String(formData.get("invoice_id") || "");
+  const result = await approveInvoicePayment(invoiceId);
+  return { success: !!result };
+}
+
+export default function Home({ loaderData }: Route.ComponentProps) {
+  const { invoices } = loaderData;
 
   return (
     <div className="p-8 max-w-6xl mx-auto space-y-8 font-sans">
@@ -71,54 +78,56 @@ export default function Home() {
       </div>
 
       {/* Invoices Table */}
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
-          <div>
-            <CardTitle>Invoices & Payment Approvals</CardTitle>
-            <CardDescription>View issued invoices and download branded PDF copies</CardDescription>
-          </div>
-          <Button size="sm">Pay All</Button>
-        </CardHeader>
-        <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Invoice #</TableHead>
-                <TableHead>Amount</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Date Issued</TableHead>
-                <TableHead className="text-right">Action</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {invoices.length === 0 ? (
+      <Suspense fallback={<div className="p-8 text-center text-gray-400">Loading invoices...</div>}>
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between">
+            <div>
+              <CardTitle>Invoices & Payment Approvals</CardTitle>
+              <CardDescription>Fetched via portal.service inside clientLoader (clientLoader.hydrate = true).</CardDescription>
+            </div>
+            <Button size="sm">Pay All</Button>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
                 <TableRow>
-                  <TableCell colSpan={5} className="text-center text-gray-500 py-8">
-                    No active invoices found.
-                  </TableCell>
+                  <TableHead>Invoice #</TableHead>
+                  <TableHead>Amount</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Date Issued</TableHead>
+                  <TableHead className="text-right">Action</TableHead>
                 </TableRow>
-              ) : (
-                invoices.map((inv: any) => (
-                  <TableRow key={inv.id}>
-                    <TableCell className="font-mono font-medium text-blue-400">{inv.invoice_number}</TableCell>
-                    <TableCell className="font-bold text-slate-100">${Number(inv.amount).toLocaleString()}</TableCell>
-                    <TableCell>
-                      <Badge variant={inv.status === "paid" ? "success" : "default"}>{inv.status}</Badge>
-                    </TableCell>
-                    <TableCell className="text-xs text-gray-400">{new Date(inv.created_at).toLocaleDateString()}</TableCell>
-                    <TableCell className="text-right">
-                      <Button variant="outline" size="sm" className="gap-2">
-                        <Download className="h-3.5 w-3.5 text-gray-400" />
-                        PDF
-                      </Button>
+              </TableHeader>
+              <TableBody>
+                {invoices.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={5} className="text-center text-gray-500 py-8">
+                      No active invoices found.
                     </TableCell>
                   </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+                ) : (
+                  invoices.map((inv: Invoice) => (
+                    <TableRow key={inv.id}>
+                      <TableCell className="font-mono font-medium text-blue-400">{inv.invoice_number}</TableCell>
+                      <TableCell className="font-bold text-slate-100">${Number(inv.amount).toLocaleString()}</TableCell>
+                      <TableCell>
+                        <Badge variant={inv.status === "paid" ? "default" : "secondary"}>{inv.status}</Badge>
+                      </TableCell>
+                      <TableCell className="text-xs text-gray-400">{new Date(inv.created_at).toLocaleDateString()}</TableCell>
+                      <TableCell className="text-right">
+                        <Button variant="outline" size="sm" className="gap-2">
+                          <Download className="h-3.5 w-3.5 text-gray-400" />
+                          PDF
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      </Suspense>
     </div>
   );
 }

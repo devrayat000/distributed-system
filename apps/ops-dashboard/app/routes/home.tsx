@@ -1,12 +1,13 @@
 import React from "react";
 import { Link } from "react-router";
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "../components/ui/card";
-import { Button } from "../components/ui/button";
-import { Badge } from "../components/ui/badge";
-import { ClientChart } from "../components/client-chart";
+import type { Route } from "./+types/home";
+import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "~/components/ui/card";
+import { Button } from "~/components/ui/button";
+import { Badge } from "~/components/ui/badge";
+import { ClientChart } from "~/components/client-chart";
 import { Building2, Package, Receipt, Users, ArrowUpRight } from "lucide-react";
 
-export default function Home() {
+export default function Home({ loaderData }: Route.ComponentProps) {
   return (
     <div className="p-8 max-w-7xl mx-auto space-y-8 font-sans">
       {/* Header */}

@@ -8,13 +8,16 @@ http:
           X-User-Id: ""
           X-Organization-Role: ""
 
-    # 2. Agilezebra Zero-Hop JWT Middleware Configuration
+    # 2. Agilezebra Zero-Hop JWT Gateway Middleware (HTTP-Only Cookie Extraction)
     jwt-auth-gateway:
       plugin:
         jwt:
           issuers:
             - issuer: "http://api.kabbo.localhost"
               jwks: "http://auth-service:3000/.well-known/jwks.json"
+          tokenSources:
+            - "cookie:better-auth.session_token"
+            - "cookie:jwt_token"
           headerMap:
             claims:
               sub: "X-User-Id"

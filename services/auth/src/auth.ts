@@ -1,9 +1,9 @@
 import { betterAuth } from "better-auth";
 import { jwt } from "better-auth/plugins/jwt";
-import { bearer } from "better-auth/plugins/bearer";
 import { organization } from "better-auth/plugins/organization";
 import { createAccessControl } from "better-auth/plugins/access";
 import { pool } from "./db.js";
+import { admin } from "better-auth/plugins";
 
 // Define resources and actions for B2B Lead-to-Cash ERP & CRM
 const statement = {
@@ -50,7 +50,6 @@ export const auth = betterAuth({
   trustedOrigins: [
     "http://kabbo.localhost",
     "http://api.kabbo.localhost",
-    "http://app.kabbo.localhost",
     "http://portal.kabbo.localhost",
     "http://localhost:8080",
   ],
@@ -62,8 +61,19 @@ export const auth = betterAuth({
     },
   },
 
+  advanced: {
+    crossSubDomainCookies: {
+      enabled: true,
+      domain: "kabbo.localhost",
+    },
+    defaultCookieAttributes: {
+      httpOnly: true,
+      secure: false, // HTTP for local development
+      sameSite: "lax",
+    },
+  },
+
   plugins: [
-    bearer(),
     jwt({
       jwks: {
         keyPairConfig: { alg: "ES256" },
@@ -76,11 +86,12 @@ export const auth = betterAuth({
         definePayload: ({ user, session }) => ({
           sub: user.id,
           email: user.email,
-          org_id: session?.activeOrganizationId || user.organizationId || null,
+          org_id: session?.activeOrganizationId || null,
           org_role: session?.activeOrganizationRole || user.role || "member",
         }),
       },
     }),
+    // admin(),
     organization({
       ac,
       roles: {
@@ -97,3 +108,5 @@ export const auth = betterAuth({
     enabled: true,
   },
 });
+
+type DDD = typeof auth.$Infer.Session;
