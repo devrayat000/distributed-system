@@ -52,9 +52,8 @@ services:
     container_name: traefik_gateway
     userns_mode: keep-id
     ports:
-      - "8080:80"
-      - "8443:443"
-      - "8081:8080" # Dashboard
+      - "80:80"
+      - "8080:8080" # Dashboard
     volumes:
       - ./proxy/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./proxy/dynamic.yml:/etc/traefik/dynamic.yml:ro
@@ -82,7 +81,7 @@ services:
       DATABASE_URL: postgres://postgres:postgrespassword@postgres:5432/erp_crm_db
       REDIS_URL: redis://redis:6379
       BETTER_AUTH_SECRET: supersecretauthkey1234567890
-      BETTER_AUTH_URL: http://localhost:8080
+      BETTER_AUTH_URL: http://api.kabbo.localhost
     ports:
       - "3000:3000"
     deploy:

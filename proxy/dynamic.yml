@@ -1,6 +1,6 @@
 http:
   middlewares:
-    # Header Sanitization Middleware: Strip untrusted client-supplied identity headers
+    # 1. Header Sanitization Middleware: Drop untrusted client identity headers
     strip-identity-headers:
       headers:
         customRequestHeaders:
@@ -8,60 +8,77 @@ http:
           X-User-Id: ""
           X-Organization-Role: ""
 
+    # 2. Agilezebra Zero-Hop JWT Middleware Configuration
+    jwt-auth-gateway:
+      plugin:
+        jwt:
+          issuers:
+            - issuer: "http://api.kabbo.localhost"
+              jwks: "http://auth-service:3000/.well-known/jwks.json"
+          headerMap:
+            claims:
+              sub: "X-User-Id"
+              org_id: "X-Organization-Id"
+              org_role: "X-Organization-Role"
+
   routers:
-    # Public Auth endpoints & JWKS
+    # Public Auth Service Router (api.kabbo.localhost/api/v1/auth & /.well-known/jwks.json)
     auth-router:
-      rule: "PathPrefix(`/api/v1/auth`) || Path(`/.well-known/jwks.json`)"
+      rule: "Host(`api.kabbo.localhost`) && (PathPrefix(`/api/v1/auth`) || Path(`/.well-known/jwks.json`))"
       service: auth-service
       entryPoints:
         - web
 
-    # Protected CRM API
+    # Protected CRM Microservice Router (api.kabbo.localhost/api/v1/crm)
     crm-router:
-      rule: "PathPrefix(`/api/v1/crm`)"
+      rule: "Host(`api.kabbo.localhost`) && PathPrefix(`/api/v1/crm`)"
       service: crm-service
       middlewares:
         - strip-identity-headers
+        - jwt-auth-gateway
       entryPoints:
         - web
 
-    # Protected Inventory API
+    # Protected Inventory Microservice Router (api.kabbo.localhost/api/v1/inventory)
     inventory-router:
-      rule: "PathPrefix(`/api/v1/inventory`)"
+      rule: "Host(`api.kabbo.localhost`) && PathPrefix(`/api/v1/inventory`)"
       service: inventory-service
       middlewares:
         - strip-identity-headers
+        - jwt-auth-gateway
       entryPoints:
         - web
 
-    # Protected Finance API
+    # Protected Finance Microservice Router (api.kabbo.localhost/api/v1/finance)
     finance-router:
-      rule: "PathPrefix(`/api/v1/finance`)"
+      rule: "Host(`api.kabbo.localhost`) && PathPrefix(`/api/v1/finance`)"
       service: finance-service
       middlewares:
         - strip-identity-headers
+        - jwt-auth-gateway
       entryPoints:
         - web
 
-    # Protected Document API
+    # Protected Document Microservice Router (api.kabbo.localhost/api/v1/documents)
     document-router:
-      rule: "PathPrefix(`/api/v1/documents`)"
+      rule: "Host(`api.kabbo.localhost`) && PathPrefix(`/api/v1/documents`)"
       service: document-service
       middlewares:
         - strip-identity-headers
+        - jwt-auth-gateway
       entryPoints:
         - web
 
-    # Ops Dashboard Frontend
+    # Main Operations Dashboard Frontend (kabbo.localhost)
     ops-dashboard-router:
-      rule: "PathPrefix(`/app`)"
+      rule: "Host(`kabbo.localhost`)"
       service: ops-dashboard-service
       entryPoints:
         - web
 
-    # Client Portal Frontend
+    # Portal Frontend Subdomain (portal.kabbo.localhost)
     client-portal-router:
-      rule: "PathPrefix(`/portal`)"
+      rule: "Host(`portal.kabbo.localhost`)"
       service: client-portal-service
       entryPoints:
         - web
