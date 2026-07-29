@@ -1,25 +1,24 @@
 {
-  "name": "auth",
+  "name": "auth-service",
+  "private": true,
   "type": "module",
-  "main": "./dist/index.js",
+  "main": "./src/index.ts",
   "scripts": {
     "dev": "bun --watch run src/index.ts",
-    "build": "bun build --target=node src/index.ts --minify --outdir ./dist",
-    "start": "node dist/index.js",
-    "db:push": "drizzle-kit push"
+    "start": "bun run src/index.ts",
+    "build": "bun build --target=bun src/index.ts --outdir ./dist",
+    "typecheck": "tsc --noEmit",
+    "db:migrate": "bun x @better-auth/cli@latest migrate -y --config src/auth.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.0.12",
     "better-auth": "^1.6.25",
-    "drizzle-orm": "^0.45.2",
     "hono": "^4.12.32",
     "pg": "^8.22.0"
   },
   "devDependencies": {
-    "@types/node": "^26.1.1",
-    "@types/pg": "^8.20.0",
-    "drizzle-kit": "^0.31.4",
-    "tsx": "^4.23.0",
-    "typescript": "^7.0.2"
+    "@types/node": "^22.10.2",
+    "@types/pg": "^8.11.10",
+    "typescript": "^5.9.3"
   }
 }

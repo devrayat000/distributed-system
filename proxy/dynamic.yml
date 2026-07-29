@@ -1,85 +1,193 @@
+# =============================================================================
+#  Traefik v3 dynamic configuration -- routing, CORS, and the zero-hop JWT gate
+# =============================================================================
+#  PROJECT_SPEC.md section 5. The middleware chain on every protected router is
+#  ordered deliberately:
+#
+#    1. cors                    answers the preflight and sets the ACAO headers
+#    2. strip-identity-headers  drops client-supplied identity headers
+#    3. rate-limit              cheap abuse control before any crypto work
+#    4. jwt-auth-gateway        verifies the signature, then re-adds the headers
+#                               from verified claims
+#
+#  cors must come first: a CORS preflight carries no cookie, so if the JWT gate
+#  saw it first every cross-origin request would fail before it began.
+# =============================================================================
+
 http:
   middlewares:
-    # 1. Header Sanitization Middleware: Drop untrusted client identity headers
+    # -------------------------------------------------------------------------
+    # 1. CORS. Both frontends are static SPAs on sibling subdomains talking to
+    #    api.kabbo.localhost, so credentialed cross-origin requests are the
+    #    normal path, not the exception.
+    # -------------------------------------------------------------------------
+    cors:
+      headers:
+        accessControlAllowOriginList:
+          - "http://kabbo.localhost"
+          - "http://portal.kabbo.localhost"
+          - "http://localhost:3005"
+          - "http://localhost:3006"
+        accessControlAllowMethods:
+          - GET
+          - POST
+          - PUT
+          - PATCH
+          - DELETE
+          - OPTIONS
+        accessControlAllowHeaders:
+          - "Content-Type"
+          - "Authorization"
+          - "X-Requested-With"
+        accessControlExposeHeaders:
+          - "Content-Disposition"
+          - "X-Total-Count"
+        accessControlAllowCredentials: true
+        accessControlMaxAge: 600
+        addVaryHeader: true
+
+    # -------------------------------------------------------------------------
+    # 2. Header sanitisation (spec 5.1). An external client can send anything;
+    #    blanking these guarantees the only values downstream services ever see
+    #    are the ones jwt-auth-gateway writes from verified claims.
+    # -------------------------------------------------------------------------
     strip-identity-headers:
       headers:
         customRequestHeaders:
-          X-Organization-Id: ""
           X-User-Id: ""
+          X-Organization-Id: ""
           X-Organization-Role: ""
+          X-User-Email: ""
 
-    # 2. Agilezebra Zero-Hop JWT Gateway Middleware (HTTP-Only Cookie Extraction)
+    # -------------------------------------------------------------------------
+    # 3. Edge rate limiting (spec 3.A).
+    # -------------------------------------------------------------------------
+    rate-limit:
+      rateLimit:
+        average: 100
+        burst: 50
+        period: 1s
+
+    # Tighter budget for the unauthenticated auth surface (sign-in, sign-up).
+    auth-rate-limit:
+      rateLimit:
+        average: 20
+        burst: 10
+        period: 1s
+
+    # -------------------------------------------------------------------------
+    # 4. Zero-hop JWT gate (spec 5.2/5.3).
+    #
+    #    `issuers` is a list of plain URL strings. The plugin prefetches
+    #    <issuer>/.well-known/openid-configuration to discover the JWKS, both of
+    #    which auth-service serves. The issuer is the internal DNS name so the
+    #    fetch resolves inside erp_net rather than looping back through Traefik.
+    #
+    #    `headerMap` maps header -> claim (not claim -> header).
+    # -------------------------------------------------------------------------
     jwt-auth-gateway:
       plugin:
         jwt:
           issuers:
-            - issuer: "http://api.kabbo.localhost"
-              jwks: "http://auth-service:3000/.well-known/jwks.json"
-          tokenSources:
-            - "cookie:better-auth.session_token"
-            - "cookie:jwt_token"
+            - "http://auth-service:3000"
+          # The frontends hold an HttpOnly `jwt_token` cookie minted by
+          # POST /api/v1/auth/jwt/refresh; service-to-service callers use a
+          # bearer header instead.
+          cookieName: "jwt_token"
+          headerName: "Authorization"
+          require:
+            aud: "api.kabbo.localhost"
           headerMap:
-            claims:
-              sub: "X-User-Id"
-              org_id: "X-Organization-Id"
-              org_role: "X-Organization-Role"
+            X-User-Id: "sub"
+            X-Organization-Id: "org_id"
+            X-Organization-Role: "org_role"
+            X-User-Email: "email"
+          # A claim absent from the token must not leave a stale header behind.
+          removeMissingHeaders: true
+          # Preflight carries no credentials; cors above already answered it.
+          unauthenticatedMethods:
+            - "OPTIONS"
+          validMethods:
+            - "ES256"
+          forwardToken: true
+          # JWTs live 10 minutes and the SPA refreshes at 8; 15 minutes of
+          # slack keeps a briefly-suspended laptop from getting a hard 403.
+          freshness: 900
+          redirectUnauthorized: "http://kabbo.localhost/login?next={{.URL | URLQueryEscape}}"
 
   routers:
-    # Public Auth Service Router (api.kabbo.localhost/api/v1/auth & /.well-known/jwks.json)
+    # -------------------------------------------------------------------------
+    # Public: Better-Auth, JWKS, and OIDC discovery.
+    # -------------------------------------------------------------------------
     auth-router:
-      rule: "Host(`api.kabbo.localhost`) && (PathPrefix(`/api/v1/auth`) || Path(`/.well-known/jwks.json`))"
+      rule: >-
+        Host(`api.kabbo.localhost`) &&
+        (PathPrefix(`/api/v1/auth`) ||
+         PathPrefix(`/.well-known`) ||
+         Path(`/healthz`))
       service: auth-service
+      # No `cors` here on purpose: Better-Auth emits its own CORS headers for
+      # trusted origins, and a second Access-Control-Allow-Origin from the proxy
+      # makes browsers reject the response outright.
+      middlewares:
+        - auth-rate-limit
       entryPoints:
         - web
 
-    # Protected CRM Microservice Router (api.kabbo.localhost/api/v1/crm)
+    # -------------------------------------------------------------------------
+    # Protected domain services.
+    # -------------------------------------------------------------------------
     crm-router:
       rule: "Host(`api.kabbo.localhost`) && PathPrefix(`/api/v1/crm`)"
       service: crm-service
-      middlewares:
+      middlewares: &protected
+        - cors
         - strip-identity-headers
+        - rate-limit
         - jwt-auth-gateway
       entryPoints:
         - web
 
-    # Protected Inventory Microservice Router (api.kabbo.localhost/api/v1/inventory)
     inventory-router:
       rule: "Host(`api.kabbo.localhost`) && PathPrefix(`/api/v1/inventory`)"
       service: inventory-service
-      middlewares:
-        - strip-identity-headers
-        - jwt-auth-gateway
+      middlewares: *protected
       entryPoints:
         - web
 
-    # Protected Finance Microservice Router (api.kabbo.localhost/api/v1/finance)
     finance-router:
       rule: "Host(`api.kabbo.localhost`) && PathPrefix(`/api/v1/finance`)"
       service: finance-service
-      middlewares:
-        - strip-identity-headers
-        - jwt-auth-gateway
+      middlewares: *protected
       entryPoints:
         - web
 
-    # Protected Document Microservice Router (api.kabbo.localhost/api/v1/documents)
     document-router:
       rule: "Host(`api.kabbo.localhost`) && PathPrefix(`/api/v1/documents`)"
       service: document-service
-      middlewares:
-        - strip-identity-headers
-        - jwt-auth-gateway
+      middlewares: *protected
       entryPoints:
         - web
 
-    # Main Operations Dashboard Frontend (kabbo.localhost)
+    # Read-only queue observability for the ops dashboard. The internal enqueue
+    # API on the same service lives under /internal and is NOT routed here, so
+    # it stays unreachable from outside erp_net.
+    jobs-router:
+      rule: "Host(`api.kabbo.localhost`) && PathPrefix(`/api/v1/jobs`)"
+      service: jobs-service
+      middlewares: *protected
+      entryPoints:
+        - web
+
+    # -------------------------------------------------------------------------
+    # Frontends.
+    # -------------------------------------------------------------------------
     ops-dashboard-router:
       rule: "Host(`kabbo.localhost`)"
       service: ops-dashboard-service
       entryPoints:
         - web
 
-    # Portal Frontend Subdomain (portal.kabbo.localhost)
     client-portal-router:
       rule: "Host(`portal.kabbo.localhost`)"
       service: client-portal-service
@@ -89,28 +197,58 @@ http:
   services:
     auth-service:
       loadBalancer:
+        passHostHeader: true
         servers:
           - url: "http://auth-service:3000"
+        healthCheck:
+          path: /healthz
+          interval: 15s
+          timeout: 3s
 
     crm-service:
       loadBalancer:
         servers:
           - url: "http://crm-service:3001"
+        healthCheck:
+          path: /healthz
+          interval: 15s
+          timeout: 3s
 
     inventory-service:
       loadBalancer:
         servers:
           - url: "http://inventory-service:3002"
+        healthCheck:
+          path: /healthz
+          interval: 15s
+          timeout: 3s
 
     finance-service:
       loadBalancer:
         servers:
           - url: "http://finance-service:3003"
+        healthCheck:
+          path: /healthz
+          interval: 15s
+          timeout: 3s
 
     document-service:
       loadBalancer:
         servers:
           - url: "http://document-service:3004"
+        healthCheck:
+          path: /healthz
+          interval: 15s
+          timeout: 3s
+
+    jobs-service:
+      loadBalancer:
+        servers:
+          - url: "http://jobs-service:3007"
+        healthCheck:
+          path: /healthz
+          interval: 15s
+          timeout: 3s
 
     ops-dashboard-service:
       loadBalancer:

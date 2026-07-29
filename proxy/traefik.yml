@@ -1,25 +1,49 @@
+# =============================================================================
+#  Traefik v3 static configuration
+# =============================================================================
+#  File provider only. The docker/podman provider was removed: every router is
+#  declared in dynamic.yml, so mounting a container socket bought nothing and
+#  broke startup on Windows, where ${XDG_RUNTIME_DIR} does not exist.
+# =============================================================================
+
 entryPoints:
   web:
     address: ":80"
-  websecure:
-    address: ":443"
+    forwardedHeaders:
+      trustedIPs:
+        - "127.0.0.1/32"
+        - "10.0.0.0/8"
+        - "172.16.0.0/12"
+        - "192.168.0.0/16"
 
 providers:
   file:
     filename: "/etc/traefik/dynamic.yml"
     watch: true
-  docker:
-    endpoint: "unix:///var/run/docker.sock"
-    exposedByDefault: false
 
+# Zero-hop JWT verification (PROJECT_SPEC.md section 5). Traefik validates the
+# signature in-memory against a JWKS it prefetches from auth-service; it never
+# makes a per-request sub-call to the auth service.
+#
+# NOTE: Traefik fetches and compiles this plugin on first boot, so the very
+# first `podman compose up` needs outbound network access to GitHub.
 experimental:
   plugins:
     jwt:
       moduleName: "github.com/agilezebra/jwt-middleware"
-      version: "v1.5.1"
+      version: "v1.6.0"
+
+ping:
+  entryPoint: web
 
 log:
   level: INFO
+
+accessLog:
+  filters:
+    statusCodes:
+      - "400-499"
+      - "500-599"
 
 api:
   insecure: true
