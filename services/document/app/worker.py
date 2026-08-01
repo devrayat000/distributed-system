@@ -182,13 +182,13 @@ async def main() -> None:
     }
 
     workers = [
-        Worker("pdf:generate", handle_pdf_generate, opts),
-        Worker("report:build", handle_report_build, opts),
-        Worker("document:gc", handle_document_gc, {**opts, "concurrency": 1}),
+        Worker("pdf-generate", handle_pdf_generate, opts),
+        Worker("report-build", handle_report_build, opts),
+        Worker("document-gc", handle_document_gc, {**opts, "concurrency": 1}),
     ]
 
     log.info(
-        "listening on pdf:generate, report:build, document:gc (concurrency %d)",
+        "listening on pdf-generate, report-build, document-gc (concurrency %d)",
         settings.worker_concurrency,
     )
 

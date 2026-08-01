@@ -32,7 +32,7 @@ async def lifespan(_: FastAPI):
     global pdf_queue
     init_db()
     ensure_bucket()
-    pdf_queue = Queue("pdf:generate", {"connection": settings.redis_url})
+    pdf_queue = Queue("pdf-generate", {"connection": settings.redis_url})
     log.info("ready on :%d", settings.port)
     yield
     if pdf_queue is not None:
@@ -154,7 +154,7 @@ async def request_render(org_id: OrgId, body: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=503, detail="queue not ready")
 
     job = await pdf_queue.add(
-        "pdf:generate",
+        "pdf-generate",
         {
             "organizationId": org_id,
             "documentType": body.get("document_type", "invoice"),

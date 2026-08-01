@@ -21,10 +21,10 @@ redis.on("error", (err) => console.error("[crm-service] redis:", err.message));
 
 // The default "bull" prefix is shared with the Python document worker; a
 // mismatch would leave each side draining a queue the other never writes to.
-const pdfQueue = new Queue("pdf:generate", {
+const pdfQueue = new Queue("pdf-generate", {
   connection: new Redis(env.redisUrl, { maxRetriesPerRequest: null }),
 });
-const notifyQueue = new Queue("notification:send", {
+const notifyQueue = new Queue("notification-send", {
   connection: new Redis(env.redisUrl, { maxRetriesPerRequest: null }),
 });
 
@@ -54,7 +54,7 @@ export async function queuePdf(data: {
   amount: number;
 }) {
   try {
-    await pdfQueue.add("pdf:generate", data);
+    await pdfQueue.add("pdf-generate", data);
     console.log(`[crm-service] queued pdf for ${data.entityNumber}`);
   } catch (err) {
     console.error("[crm-service] failed to queue pdf:", err);
@@ -71,7 +71,7 @@ export async function queueNotification(data: {
   relatedId?: string;
 }) {
   try {
-    await notifyQueue.add("notification:send", data);
+    await notifyQueue.add("notification-send", data);
   } catch (err) {
     console.error("[crm-service] failed to queue notification:", err);
   }

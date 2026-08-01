@@ -390,7 +390,7 @@ func (s *server) issueInvoice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Rendering is slow and can fail; BullMQ owns the retries.
-	s.enqueueJob("pdf:generate", map[string]any{
+	s.enqueueJob("pdf-generate", map[string]any{
 		"organizationId": org,
 		"documentType":   "invoice",
 		"entityId":       invoiceID,

@@ -13,13 +13,13 @@ import { connection } from "./redis.js";
  */
 export const QUEUES = {
   /** document-worker (Python BullMQ): renders branded invoice/quote PDFs. */
-  PDF_GENERATE: "pdf:generate",
+  PDF_GENERATE: "pdf-generate",
   /** document-worker (Python BullMQ): AR aging and pipeline reports. */
-  REPORT_BUILD: "report:build",
+  REPORT_BUILD: "report-build",
   /** this service: writes the notification outbox. */
-  NOTIFICATION_SEND: "notification:send",
+  NOTIFICATION_SEND: "notification-send",
   /** document-worker (Python BullMQ): drops documents past retention. */
-  DOCUMENT_GC: "document:gc",
+  DOCUMENT_GC: "document-gc",
   /** this service: repeatable housekeeping. */
   MAINTENANCE: "maintenance",
 } as const;
