@@ -20,6 +20,9 @@ providers:
   file:
     filename: "/etc/traefik/dynamic.yml"
     watch: true
+  docker:
+    endpoint: "unix:///run/user/1000/podman/podman.sock"
+    exposedByDefault: false
 
 # Zero-hop JWT verification (PROJECT_SPEC.md section 5). Traefik validates the
 # signature in-memory against a JWKS it prefetches from auth-service; it never

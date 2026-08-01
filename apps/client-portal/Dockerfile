@@ -2,11 +2,9 @@ FROM docker.io/oven/bun:1-alpine AS builder
 
 WORKDIR /app
 
-COPY package.json ./
-RUN bun install
-
-COPY tsconfig.json react-router.config.ts vite.config.ts ./
+COPY package.json tsconfig.json react-router.config.ts vite.config.ts ./
 COPY app ./app
+RUN bun install
 RUN bun run build
 
 FROM docker.io/library/nginx:alpine

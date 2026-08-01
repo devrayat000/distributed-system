@@ -16,92 +16,57 @@ x-redis-url: &redis_url redis://redis:6379
 
 x-service-defaults: &service_defaults
   userns_mode: keep-id
-  networks: [erp_net]
+  networks: [erp_net, shared-infra]
   restart: unless-stopped
 
 networks:
   erp_net:
     driver: bridge
+  shared-infra:
+    external: true
+    name: shared-infra
 
-volumes:
-  postgres_data:
-  redis_data:
-  minio_data:
+# PostgreSQL, Redis, and MinIO are provided by shared-infra (e:/Programming/infra/docker-compose.yaml)
 
 services:
   # ---------------------------------------------------------------------------
-  # Data layer
+  # Storage & Database Initialization
   # ---------------------------------------------------------------------------
-  postgres:
+  minio-init:
+    image: docker.io/minio/mc:latest
+    container_name: minio_init
+    networks: [shared-infra]
+    entrypoint: >
+      /bin/sh -c "
+      until mc alias set myminio http://minio:9000 minioadmin minioadmin; do
+        echo 'Waiting for shared MinIO server...';
+        sleep 2;
+      done;
+      mc mb --ignore-existing myminio/erp-documents;
+      echo 'Bucket erp-documents is ready.';
+      "
+
+  postgres-init:
     image: docker.io/library/postgres:16-alpine
-    container_name: postgres
-    networks: [erp_net]
-    restart: unless-stopped
+    container_name: postgres_init
+    networks: [shared-infra]
+    volumes:
+      - ./scripts/init-schemas.sql:/init-schemas.sql:ro
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgrespassword
-      POSTGRES_DB: erp_crm_db
-    ports:
-      - "5432:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-      - ./scripts/init-schemas.sql:/docker-entrypoint-initdb.d/01-init-schemas.sql:ro
-    deploy:
-      resources:
-        limits: { cpus: '1.00', memory: 512M }
-        reservations: { cpus: '0.10', memory: 128M }
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d erp_crm_db"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
-  # noeviction is required by BullMQ -- an evicted job key silently loses work.
-  redis:
-    image: docker.io/library/redis:7-alpine
-    container_name: redis
-    networks: [erp_net]
-    restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
-    deploy:
-      resources:
-        limits: { cpus: '0.50', memory: 256M }
-        reservations: { cpus: '0.05', memory: 32M }
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
-  # Rendered PDFs and CSV exports. Replaces the ephemeral /tmp/docs that was
-  # lost on every document-service restart and unreachable from other services.
-  minio:
-    image: docker.io/minio/minio:latest
-    container_name: minio
-    networks: [erp_net]
-    restart: unless-stopped
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
-    ports:
-      - "9000:9000"
-      - "9001:9001"   # web console
-    volumes:
-      - minio_data:/data
-    deploy:
-      resources:
-        limits: { cpus: '0.50', memory: 384M }
-        reservations: { cpus: '0.05', memory: 64M }
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 10s
-      timeout: 5s
-      retries: 12
+      PGHOST: postgres
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    entrypoint: >
+      /bin/sh -c "
+      until pg_isready -h postgres -p 5432 -U postgres; do
+        echo 'Waiting for shared PostgreSQL server...';
+        sleep 2;
+      done;
+      psql -h postgres -U postgres -tc \"SELECT 1 FROM pg_database WHERE datname = 'erp_crm_db'\" | grep -q 1 || psql -h postgres -U postgres -c \"CREATE DATABASE erp_crm_db;\";
+      psql -h postgres -U postgres -d erp_crm_db -f /init-schemas.sql;
+      echo 'Database erp_crm_db and schemas initialized successfully.';
+      "
 
   # ---------------------------------------------------------------------------
   # Edge
@@ -109,7 +74,7 @@ services:
   traefik:
     image: docker.io/library/traefik:v3.3
     container_name: traefik_gateway
-    networks: [erp_net]
+    networks: [erp_net, shared-infra]
     restart: unless-stopped
     ports:
       - "80:80"
@@ -117,6 +82,7 @@ services:
     volumes:
       - ./proxy/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./proxy/dynamic.yml:/etc/traefik/dynamic.yml:ro
+      - ${XDG_RUNTIME_DIR:-/run/user/1000}/podman/podman.sock:/run/user/1000/podman/podman.sock:ro
     deploy:
       resources:
         limits: { cpus: '0.50', memory: 192M }
@@ -164,8 +130,8 @@ services:
       retries: 12
       start_period: 25s
     depends_on:
-      postgres:
-        condition: service_healthy
+      postgres-init:
+        condition: service_completed_successfully
 
   crm-service:
     <<: *service_defaults
@@ -191,10 +157,8 @@ services:
       retries: 12
       start_period: 25s
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+      postgres-init:
+        condition: service_completed_successfully
 
   inventory-service:
     <<: *service_defaults
@@ -221,10 +185,8 @@ services:
       retries: 12
       start_period: 15s
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+      postgres-init:
+        condition: service_completed_successfully
 
   finance-service:
     <<: *service_defaults
@@ -251,10 +213,8 @@ services:
       retries: 12
       start_period: 15s
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+      postgres-init:
+        condition: service_completed_successfully
 
   document-service:
     <<: *service_defaults
@@ -284,12 +244,10 @@ services:
       retries: 12
       start_period: 20s
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
+      postgres-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
 
   # Same image as document-service, different entrypoint: a BullMQ Worker
   # (official `bullmq` PyPI package) draining pdf:generate and report:build.
@@ -345,10 +303,9 @@ services:
       retries: 12
       start_period: 25s
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+      postgres-init:
+        condition: service_completed_successfully
+
 
   # ---------------------------------------------------------------------------
   # Frontends (static SPA builds behind nginx)

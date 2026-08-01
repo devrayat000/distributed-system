@@ -41,17 +41,16 @@ const PALETTE = {
 };
 
 function useTheme() {
-  const [dark, setDark] = React.useState(
-    () =>
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-color-scheme: dark)").matches,
-  );
+  const [dark, setDark] = React.useState(false);
 
   React.useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const query = window.matchMedia("(prefers-color-scheme: dark)");
+    if (!query) return;
+    setDark(query.matches);
     const onChange = (e: MediaQueryListEvent) => setDark(e.matches);
-    query.addEventListener("change", onChange);
-    return () => query.removeEventListener("change", onChange);
+    query.addEventListener?.("change", onChange);
+    return () => query.removeEventListener?.("change", onChange);
   }, []);
 
   return dark ? PALETTE.dark : PALETTE.light;
