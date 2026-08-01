@@ -113,7 +113,7 @@ http:
           # JWTs live 10 minutes and the SPA refreshes at 8; 15 minutes of
           # slack keeps a briefly-suspended laptop from getting a hard 403.
           freshness: 900
-          redirectUnauthorized: "http://kabbo.localhost/login?next={{.URL | URLQueryEscape}}"
+          redirectUnauthorized: 'http://kabbo.localhost/login?next={{"{{.URL}}"}}'
 
   routers:
     # -------------------------------------------------------------------------
