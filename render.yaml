@@ -17,38 +17,23 @@
 #  `healthCheckPath` below is only read during a deploy, so it is safe. The
 #  gateway's own warm-up is safe too: it only fires on real traffic.
 #
+#  Data lives entirely off Render: Neon for Postgres, Upstash for Redis, R2 for
+#  objects. Nothing here is stateful, so a suspended free service loses nothing.
+#
 #  First deploy:
 #    1. Create the Neon database and the six roles (scripts/init-schemas.sql).
-#    2. Render Dashboard -> Blueprints -> New Blueprint Instance.
-#    3. Render prompts for every `sync: false` value. Paste them.
-#    4. Copy the five assigned hostnames into gateway/wrangler.toml, and the
+#    2. Create the Upstash Redis database with eviction disabled.
+#    3. Render Dashboard -> Blueprints -> New Blueprint Instance.
+#    4. Render prompts for every `sync: false` value. Paste them.
+#    5. Copy the five assigned hostnames into gateway/wrangler.toml, and the
 #       erp-jobs one back into JOBS_SERVICE_URL here.
 # =============================================================================
 
-# All free services must share one region. Change both this and every
-# `region:` below together -- a mismatch silently breaks Key Value networking.
+# All free services should share one region -- and ideally the same one as the
+# Upstash database, since every Redis command now crosses the public internet.
 # Options: oregon | ohio | virginia | frankfurt | singapore
 
 services:
-  # ---------------------------------------------------------------------------
-  # Redis: Streams (domain events) + BullMQ (jobs)
-  # ---------------------------------------------------------------------------
-  # Free tier is 25 MB, in-memory only -- a restart drops queued jobs. That is
-  # the trade for escaping Upstash's per-command billing.
-  #
-  # `noeviction` is not optional: under any other policy Redis will evict live
-  # BullMQ keys when it hits 25 MB and jobs vanish with no error. See the note
-  # in .env.example.
-  #
-  # `ipAllowList: []` means no external access at all -- only services in this
-  # workspace can connect.
-  - type: keyvalue
-    name: erp-kv
-    plan: free
-    region: singapore
-    maxmemoryPolicy: noeviction
-    ipAllowList: []
-
   # ---------------------------------------------------------------------------
   # auth-service is NOT here. It runs on Cloudflare Workers -- see
   # services/auth/wrangler.toml.
@@ -82,11 +67,7 @@ services:
         value: 3001
       - key: DATABASE_URL
         sync: false # postgres://crm_service:...?sslmode=require
-      - key: REDIS_URL
-        fromService:
-          type: keyvalue
-          name: erp-kv
-          property: connectionString
+      - fromGroup: erp-redis
       # Links every key in the group, INTERNAL_TOKEN included.
       - fromGroup: erp-internal
 
@@ -110,11 +91,7 @@ services:
       # refuses plaintext and the Go service will fail to boot.
       - key: DATABASE_URL
         sync: false # postgres://inventory_service:...?sslmode=require
-      - key: REDIS_URL
-        fromService:
-          type: keyvalue
-          name: erp-kv
-          property: connectionString
+      - fromGroup: erp-redis
       # Links every key in the group, INTERNAL_TOKEN included.
       - fromGroup: erp-internal
       # Go reaches BullMQ through jobs-service's public URL -- there is no
@@ -141,11 +118,7 @@ services:
         value: 3003
       - key: DATABASE_URL
         sync: false # postgres://finance_service:...?sslmode=require
-      - key: REDIS_URL
-        fromService:
-          type: keyvalue
-          name: erp-kv
-          property: connectionString
+      - fromGroup: erp-redis
       # Links every key in the group, INTERNAL_TOKEN included.
       - fromGroup: erp-internal
       - key: JOBS_SERVICE_URL
@@ -177,11 +150,7 @@ services:
         value: 3004
       - key: DATABASE_URL
         sync: false # postgresql://document_service:...?sslmode=require
-      - key: REDIS_URL
-        fromService:
-          type: keyvalue
-          name: erp-kv
-          property: connectionString
+      - fromGroup: erp-redis
       - key: WORKER_CONCURRENCY
         value: 2 # 512 MB of RAM shared with uvicorn; 4 will OOM under load
       - key: DOCUMENT_RETENTION_DAYS
@@ -212,11 +181,7 @@ services:
         value: 3007
       - key: DATABASE_URL
         sync: false # postgres://jobs_service:...?sslmode=require
-      - key: REDIS_URL
-        fromService:
-          type: keyvalue
-          name: erp-kv
-          property: connectionString
+      - fromGroup: erp-redis
       # Links every key in the group, INTERNAL_TOKEN included.
       - fromGroup: erp-internal
       - key: WORKER_CONCURRENCY
@@ -226,6 +191,23 @@ services:
 #  Shared values
 # =============================================================================
 envVarGroups:
+  # ---------------------------------------------------------------------------
+  # Upstash Redis -- Streams (domain events) + BullMQ (jobs)
+  # ---------------------------------------------------------------------------
+  # The TCP endpoint (rediss://), not the REST one: BullMQ and the Streams
+  # consumers both need real Redis with Lua and blocking reads.
+  #
+  # Two things to set on the Upstash side:
+  #   - Eviction OFF. With eviction on, Redis will drop live BullMQ keys when it
+  #     hits the memory ceiling and jobs vanish with no error.
+  #   - Note the free plan's 500K commands/month. BullMQ and `XREADGROUP BLOCK`
+  #     poll continuously even when idle, so raise the block timeouts to ~30s
+  #     before deploying or the budget goes in days rather than weeks.
+  - name: erp-redis
+    envVars:
+      - key: REDIS_URL
+        sync: false # rediss://default:<password>@<endpoint>.upstash.io:6379
+
   # One shared bearer for the Go -> jobs-service enqueue path. Generated by
   # Render so it never exists in the repo, unlike the compose default.
   - name: erp-internal
