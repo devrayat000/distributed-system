@@ -1,9 +1,7 @@
-import pkg from "pg";
+import { Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { env } from "./env.js";
 import * as schema from "./schema.js";
-
-const { Pool } = pkg;
 
 export const pool = new Pool({
   connectionString: env.databaseUrl,
@@ -12,7 +10,9 @@ export const pool = new Pool({
   idleTimeoutMillis: 30_000,
 });
 
-pool.on("error", (err) => console.error("[crm-service] pg error:", err.message));
+pool.on("error", (err) =>
+  console.error("[crm-service] pg error:", err.message),
+);
 
 export const db = drizzle(pool, { schema });
 

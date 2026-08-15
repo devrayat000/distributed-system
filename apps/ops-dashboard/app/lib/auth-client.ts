@@ -14,7 +14,16 @@ export const authClient = createAuthClient({
   },
 });
 
-export const { useSession, signIn, signUp, signOut, organization } = authClient;
+const { useSession: useBetterAuthSession, signIn, signUp, signOut, organization } = authClient;
+
+export function useSession() {
+  if (typeof window === "undefined" || typeof window.document === "undefined") {
+    return { data: null, isPending: true, error: null };
+  }
+  return useBetterAuthSession();
+}
+
+export { signIn, signUp, signOut, organization };
 
 export type OrgRole =
   | "admin"

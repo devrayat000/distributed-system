@@ -78,15 +78,15 @@ services:
     restart: unless-stopped
     ports:
       - "80:80"
-      - "8080:8080"   # dashboard
+      - "8080:8080" # dashboard
     volumes:
       - ./proxy/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./proxy/dynamic.yml:/etc/traefik/dynamic.yml:ro
-      - ${XDG_RUNTIME_DIR:-/run/user/1000}/podman/podman.sock:/run/user/1000/podman/podman.sock:ro
+      - /run/podman/podman.sock:/run/user/1000/podman/podman.sock:ro
     deploy:
       resources:
-        limits: { cpus: '0.50', memory: 192M }
-        reservations: { cpus: '0.05', memory: 32M }
+        limits: { cpus: "0.50", memory: 192M }
+        reservations: { cpus: "0.05", memory: 32M }
     healthcheck:
       test: ["CMD", "traefik", "healthcheck", "--ping"]
       interval: 10s
@@ -121,10 +121,16 @@ services:
       - "3000:3000"
     deploy:
       resources:
-        limits: { cpus: '0.50', memory: 320M }
-        reservations: { cpus: '0.05', memory: 64M }
+        limits: { cpus: "0.50", memory: 320M }
+        reservations: { cpus: "0.05", memory: 64M }
     healthcheck:
-      test: ["CMD", "bun", "-e", "const r = await fetch('http://127.0.0.1:3000/healthz'); process.exit(r.ok ? 0 : 1)"]
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "const r = await fetch('http://127.0.0.1:3000/healthz'); process.exit(r.ok ? 0 : 1)",
+        ]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -148,10 +154,16 @@ services:
       - "3001:3001"
     deploy:
       resources:
-        limits: { cpus: '0.50', memory: 288M }
-        reservations: { cpus: '0.05', memory: 64M }
+        limits: { cpus: "0.50", memory: 288M }
+        reservations: { cpus: "0.05", memory: 64M }
     healthcheck:
-      test: ["CMD", "bun", "-e", "const r = await fetch('http://127.0.0.1:3001/healthz'); process.exit(r.ok ? 0 : 1)"]
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "const r = await fetch('http://127.0.0.1:3001/healthz'); process.exit(r.ok ? 0 : 1)",
+        ]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -176,8 +188,8 @@ services:
       - "3002:3002"
     deploy:
       resources:
-        limits: { cpus: '0.50', memory: 192M }
-        reservations: { cpus: '0.05', memory: 32M }
+        limits: { cpus: "0.50", memory: 192M }
+        reservations: { cpus: "0.05", memory: 32M }
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3002/healthz"]
       interval: 10s
@@ -204,8 +216,8 @@ services:
       - "3003:3003"
     deploy:
       resources:
-        limits: { cpus: '0.50', memory: 192M }
-        reservations: { cpus: '0.05', memory: 32M }
+        limits: { cpus: "0.50", memory: 192M }
+        reservations: { cpus: "0.05", memory: 32M }
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3003/healthz"]
       interval: 10s
@@ -235,10 +247,16 @@ services:
       - "3004:3004"
     deploy:
       resources:
-        limits: { cpus: '0.50', memory: 384M }
-        reservations: { cpus: '0.10', memory: 96M }
+        limits: { cpus: "0.50", memory: 384M }
+        reservations: { cpus: "0.10", memory: 96M }
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3004/healthz')"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3004/healthz')",
+        ]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -268,8 +286,8 @@ services:
       WORKER_CONCURRENCY: 4
     deploy:
       resources:
-        limits: { cpus: '0.50', memory: 384M }
-        reservations: { cpus: '0.10', memory: 96M }
+        limits: { cpus: "0.50", memory: 384M }
+        reservations: { cpus: "0.10", memory: 96M }
     depends_on:
       document-service:
         condition: service_healthy
@@ -294,10 +312,16 @@ services:
       - "3007:3007"
     deploy:
       resources:
-        limits: { cpus: '0.50', memory: 320M }
-        reservations: { cpus: '0.05', memory: 64M }
+        limits: { cpus: "0.50", memory: 320M }
+        reservations: { cpus: "0.05", memory: 64M }
     healthcheck:
-      test: ["CMD", "bun", "-e", "const r = await fetch('http://127.0.0.1:3007/healthz'); process.exit(r.ok ? 0 : 1)"]
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "const r = await fetch('http://127.0.0.1:3007/healthz'); process.exit(r.ok ? 0 : 1)",
+        ]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -305,7 +329,6 @@ services:
     depends_on:
       postgres-init:
         condition: service_completed_successfully
-
 
   # ---------------------------------------------------------------------------
   # Frontends (static SPA builds behind nginx)
@@ -320,8 +343,8 @@ services:
       - "3005:3005"
     deploy:
       resources:
-        limits: { cpus: '0.25', memory: 96M }
-        reservations: { cpus: '0.05', memory: 16M }
+        limits: { cpus: "0.25", memory: 96M }
+        reservations: { cpus: "0.05", memory: 16M }
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3005/"]
       interval: 10s
@@ -341,8 +364,8 @@ services:
       - "3006:3006"
     deploy:
       resources:
-        limits: { cpus: '0.25', memory: 96M }
-        reservations: { cpus: '0.05', memory: 16M }
+        limits: { cpus: "0.25", memory: 96M }
+        reservations: { cpus: "0.05", memory: 16M }
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3006/"]
       interval: 10s

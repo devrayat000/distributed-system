@@ -29,15 +29,7 @@ const OrgContext = React.createContext<OrgContextValue>({
 
 export const useOrg = () => React.useContext(OrgContext);
 
-/**
- * Holds the multi-tenant context and, critically, keeps the gateway token in
- * step with it.
- *
- * org_id and org_role are claims inside the JWT Traefik verifies, so switching
- * organizations is not a client-side state change -- the token has to be
- * reminted or every subsequent request is still scoped to the old tenant.
- */
-export function OrgProvider({ children }: { children: React.ReactNode }) {
+function OrgProviderClient({ children }: { children: React.ReactNode }) {
   const { data: session, isPending } = useSession();
 
   const [organizations, setOrganizations] = React.useState<Organization[]>([]);
@@ -64,15 +56,12 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
       null;
 
     if (!activeId) {
-      // Signed in with no organization yet -- the onboarding route handles it.
       setActiveOrg(null);
       setRole(null);
       setReady(true);
       return;
     }
 
-    // A first sign-in has no active organization on the session, so adopt the
-    // first one before minting a token, or the token carries a null org_id.
     if (
       (session.session as { activeOrganizationId?: string })?.activeOrganizationId !==
       activeId
@@ -94,7 +83,6 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
     void load();
   }, [isPending, load]);
 
-  // The token is short-lived by design; keep it fresh while the tab is open.
   React.useEffect(() => {
     if (!session?.user) return;
     const timer = setInterval(() => void refreshGatewayToken(), TOKEN_REFRESH_MS);
@@ -105,8 +93,6 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
     setReady(false);
     await authClient.organization.setActive({ organizationId });
     await refreshGatewayToken();
-    // Simplest correct reset: every loaded page holds data for the previous
-    // tenant, and a reload guarantees none of it survives the switch.
     window.location.reload();
   }, []);
 
@@ -116,4 +102,25 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
   );
 
   return <OrgContext.Provider value={value}>{children}</OrgContext.Provider>;
+}
+
+export function OrgProvider({ children }: { children: React.ReactNode }) {
+  if (typeof window === "undefined" || typeof window.document === "undefined") {
+    return (
+      <OrgContext.Provider
+        value={{
+          organizations: [],
+          activeOrg: null,
+          role: null,
+          ready: false,
+          switchOrg: async () => {},
+          reload: async () => {},
+        }}
+      >
+        {children}
+      </OrgContext.Provider>
+    );
+  }
+
+  return <OrgProviderClient>{children}</OrgProviderClient>;
 }
