@@ -1,0 +1,54 @@
+# =============================================================================
+#  erp-auth -- Better-Auth on Cloudflare Workers
+# =============================================================================
+#  Why this one moved off Render: auth is the only service on the critical path
+#  of the very first request. The SPA loads instantly from Cloudflare, then
+#  immediately checks the session -- and on Render's free tier that call waited
+#  ~50 s for a cold start, before the gateway's warm-up of the other origins had
+#  finished. Nothing else in the stack has that property.
+#
+#  Deploy:
+#    bun install
+#    DATABASE_URL='postgres://auth_service:...' bun run migrate   # once per schema change
+#    bunx wrangler secret put DATABASE_URL
+#    bunx wrangler secret put BETTER_AUTH_SECRET
+#    bunx wrangler deploy
+# =============================================================================
+
+name = "erp-auth"
+main = "src/worker.ts"
+compatibility_date = "2026-08-01"
+
+# Better-Auth and the Neon driver both reach for node builtins (crypto, buffer,
+# events). Without this the Worker fails at import, not at request time.
+compatibility_flags = ["nodejs_compat"]
+
+# No `routes`. The gateway reaches this Worker through a service binding, so it
+# has no public hostname -- the closest equivalent to the internal-only network
+# it sat on under compose. Service bindings are free and do not bill a second
+# request.
+
+[vars]
+# The public origin the browser sees: the gateway, never this Worker. Cookie
+# domains, redirects and the `iss` claim are all derived from it.
+BETTER_AUTH_URL = "https://api.example.com"
+
+# Must equal the gateway's JWT_ISSUER / JWT_AUDIENCE byte for byte.
+JWT_ISSUER = "https://api.example.com"
+JWT_AUDIENCE = "api.example.com"
+
+# Parent of app./portal./api. -- leading dot so the session and jwt_token
+# cookies travel to all three.
+COOKIE_DOMAIN = ".example.com"
+
+# Redundant while BETTER_AUTH_URL is https (env.ts derives it from the scheme),
+# but explicit here so terminating TLS elsewhere cannot silently downgrade it.
+COOKIE_SECURE = "true"
+
+# Must equal the gateway's ALLOWED_ORIGINS, or Better-Auth and the gateway will
+# disagree about who is allowed to call.
+TRUSTED_ORIGINS = "https://app.example.com,https://portal.example.com"
+
+# --- Secrets, set with `wrangler secret put`, never in this file -------------
+#   DATABASE_URL         postgres://auth_service:...@ep-xxx.neon.tech/erp_crm_db?sslmode=require
+#   BETTER_AUTH_SECRET

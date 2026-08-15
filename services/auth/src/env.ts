@@ -1,52 +1,82 @@
 /**
- * Validated process environment.
+ * Validated environment.
  *
- * Fails loudly at import time rather than producing a service that boots and
- * then mints unverifiable tokens.
+ * This used to be a module-scope object read from `process.env`. Workers have
+ * no `process.env` and their bindings only exist inside a request, so it is now
+ * a function over a plain record: Node hands it `process.env`, the Worker hands
+ * it `c.env`. Everything downstream takes an `AuthEnv` explicitly.
+ *
+ * Still fails loudly rather than producing a service that boots and then mints
+ * unverifiable tokens.
  */
 
-function required(name: string, fallback?: string): string {
-  const value = process.env[name] ?? fallback;
+export type EnvSource = Record<string, string | undefined>;
+
+export interface AuthEnv {
+  port: number;
+  databaseUrl: string;
+  authSecret: string;
+  /** Public origin the browser talks to -- the gateway, not this Worker. */
+  baseUrl: string;
+  /** The `iss` claim. Must match the gateway's JWT_ISSUER byte for byte. */
+  jwtIssuer: string;
+  /** The `aud` claim, asserted by the gateway. */
+  jwtAudience: string;
+  /** Parent domain for the cross-subdomain session and jwt_token cookies. */
+  cookieDomain: string;
+  /** `Secure` on those cookies. Never false over HTTPS. */
+  cookieSecure: boolean;
+  trustedOrigins: string[];
+}
+
+function required(source: EnvSource, name: string, fallback?: string): string {
+  const value = source[name] ?? fallback;
   if (!value) {
     throw new Error(`[auth-service] missing required env var: ${name}`);
   }
   return value;
 }
 
-export const env = {
-  port: Number(process.env.PORT ?? 3000),
+export function readEnv(source: EnvSource): AuthEnv {
+  const baseUrl = required(source, "BETTER_AUTH_URL", "http://api.kabbo.localhost");
 
-  databaseUrl: required(
-    "DATABASE_URL",
-    "postgres://auth_service:auth_dev_password@localhost:5432/erp_crm_db",
-  ),
+  return {
+    port: Number(source.PORT ?? 3000),
 
-  authSecret: required("BETTER_AUTH_SECRET", "supersecretauthkey1234567890"),
+    databaseUrl: required(
+      source,
+      "DATABASE_URL",
+      "postgres://auth_service:auth_dev_password@localhost:5432/erp_crm_db",
+    ),
 
-  /** Public origin the browser talks to. */
-  baseUrl: required("BETTER_AUTH_URL", "http://api.kabbo.localhost"),
+    authSecret: required(source, "BETTER_AUTH_SECRET", "supersecretauthkey1234567890"),
 
-  /**
-   * The `iss` claim. Must match proxy/dynamic.yml -> jwt-auth-gateway.issuers
-   * byte for byte, and must be resolvable from the Traefik container, because
-   * Traefik prefetches the JWKS from `${issuer}/.well-known/jwks.json`.
-   */
-  jwtIssuer: required("JWT_ISSUER", "http://auth-service:3000"),
+    baseUrl,
 
-  /** The `aud` claim, asserted by the gateway's `require` block. */
-  jwtAudience: required("JWT_AUDIENCE", "api.kabbo.localhost"),
+    // Locally this pointed at the internal DNS name so Traefik could prefetch
+    // the JWKS inside the container network. In production it is the public
+    // gateway URL -- there is no internal network to point at.
+    jwtIssuer: required(source, "JWT_ISSUER", "http://auth-service:3000"),
 
-  /** Parent domain for the cross-subdomain session and jwt_token cookies. */
-  cookieDomain: process.env.COOKIE_DOMAIN ?? "kabbo.localhost",
+    jwtAudience: required(source, "JWT_AUDIENCE", "api.kabbo.localhost"),
 
-  trustedOrigins: (
-    process.env.TRUSTED_ORIGINS ??
-    "http://kabbo.localhost,http://portal.kabbo.localhost,http://localhost:3005,http://localhost:3006"
-  )
-    .split(",")
-    .map((o) => o.trim())
-    .filter(Boolean),
-} as const;
+    cookieDomain: source.COOKIE_DOMAIN ?? "kabbo.localhost",
+
+    // Derived rather than defaulted, so that deploying to HTTPS cannot silently
+    // keep shipping non-Secure cookies the way the old hardcoded `false` did.
+    // The explicit variable is still honoured for anyone terminating TLS
+    // upstream of a plain-HTTP baseUrl.
+    cookieSecure: source.COOKIE_SECURE === "true" || baseUrl.startsWith("https://"),
+
+    trustedOrigins: (
+      source.TRUSTED_ORIGINS ??
+      "http://kabbo.localhost,http://portal.kabbo.localhost,http://localhost:3005,http://localhost:3006"
+    )
+      .split(",")
+      .map((o) => o.trim())
+      .filter(Boolean),
+  };
+}
 
 /** JWT lifetime, in seconds. The SPAs refresh at 8 minutes. */
 export const JWT_TTL_SECONDS = 600;

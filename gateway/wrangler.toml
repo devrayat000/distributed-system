@@ -1,0 +1,72 @@
+# =============================================================================
+#  erp-gateway -- the Worker that replaces proxy/traefik.yml + dynamic.yml
+# =============================================================================
+#  Deploy:  cd gateway && bun install && bunx wrangler deploy
+#
+#  Replace every example.com below with your own domain, and the two Render
+#  origins with the hostnames Render assigned after the blueprint deployed.
+#  There are no secrets in here -- the gateway holds no credentials, it only
+#  verifies signatures against a public JWKS.
+# =============================================================================
+
+name = "erp-gateway"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+
+# The gateway must answer on a subdomain of the same registrable domain as the
+# two SPAs. That is not cosmetic: Better-Auth sets the session and jwt_token
+# cookies on the parent domain with SameSite=Lax, and across *.workers.dev vs
+# *.pages.dev those are third-party cookies that Safari and Firefox will drop.
+routes = [{ pattern = "api.example.com", custom_domain = true }]
+
+# JWKS cache. Create it once with:
+#   bunx wrangler kv namespace create JWKS_CACHE
+# then paste the printed id here.
+[[kv_namespaces]]
+binding = "JWKS_CACHE"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+# services/auth, deployed separately as its own Worker. Deploy that first --
+# `wrangler deploy` here fails if the target Worker does not exist yet.
+# Free on the free plan, and it does not bill a second request.
+[[services]]
+binding = "AUTH"
+service = "erp-auth"
+
+[vars]
+# --- Render origins ----------------------------------------------------------
+# https:// included. These are public URLs: Render's free plan has no private
+# network, so this hop crosses the internet. auth is absent by design -- it is
+# the service binding above.
+CRM_ORIGIN = "https://erp-crm-xxxx.onrender.com"
+INVENTORY_ORIGIN = "https://erp-inventory-xxxx.onrender.com"
+FINANCE_ORIGIN = "https://erp-finance-xxxx.onrender.com"
+DOCUMENT_ORIGIN = "https://erp-document-xxxx.onrender.com"
+JOBS_ORIGIN = "https://erp-jobs-xxxx.onrender.com"
+
+# --- Identity ----------------------------------------------------------------
+# Must match auth-service's JWT_ISSUER and JWT_AUDIENCE byte for byte. The
+# Worker fetches ${JWT_ISSUER}/.well-known/jwks.json, so the issuer has to be
+# the public gateway URL -- the internal-DNS trick from compose.yaml has no
+# equivalent here.
+JWT_ISSUER = "https://api.example.com"
+JWT_AUDIENCE = "api.example.com"
+
+# --- CORS --------------------------------------------------------------------
+# dynamic.yml -> accessControlAllowOriginList. Must equal auth-service's
+# TRUSTED_ORIGINS, or Better-Auth and the gateway will disagree about who is
+# allowed to call.
+ALLOWED_ORIGINS = "https://app.example.com,https://portal.example.com"
+
+# Where a browser *navigation* with no valid token is sent.
+LOGIN_URL = "https://app.example.com/login"
+
+# Seconds of slack past `exp`, ported from the Traefik plugin's freshness: 900.
+LEEWAY_SECONDS = "900"
+
+# Wake all six Render origins in parallel, in the background, at most once every
+# 10 minutes per isolate. This is not a keep-alive pinger -- it only fires when
+# a real request arrives, so it collapses a serial stack of cold starts into one
+# without burning the 750-hour budget while nobody is using the app.
+# Set to "false" to disable.
+WARM_ORIGINS = "true"

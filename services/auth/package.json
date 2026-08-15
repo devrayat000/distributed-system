@@ -8,17 +8,22 @@
     "start": "bun run src/index.ts",
     "build": "bun build --target=bun src/index.ts --outdir ./dist",
     "typecheck": "tsc --noEmit",
-    "db:migrate": "bun x @better-auth/cli@latest migrate -y --config src/auth.ts"
+    "migrate": "bun run scripts/migrate.ts",
+    "cf:dev": "wrangler dev",
+    "cf:deploy": "wrangler deploy"
   },
   "dependencies": {
     "@hono/node-server": "^2.0.12",
+    "@neondatabase/serverless": "^1.0.0",
     "better-auth": "^1.6.25",
     "hono": "^4.12.32",
     "pg": "^8.22.0"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250109.0",
     "@types/node": "^22.10.2",
     "@types/pg": "^8.11.10",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "wrangler": "^4.0.0"
   }
 }

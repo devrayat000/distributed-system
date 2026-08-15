@@ -1,0 +1,248 @@
+# =============================================================================
+#  Render Blueprint -- the five containers that cannot run at the edge
+# =============================================================================
+#  The rest of the deployment lives on Cloudflare: the gateway Worker (replacing
+#  Traefik), auth-service, both SPAs, and R2 (replacing MinIO).
+#
+#  What is left here is what Workers cannot run: two Go binaries, a FastAPI
+#  service whose PDF rendering needs far more than the free plan's 10 ms of CPU,
+#  and jobs-service, which needs blocking Redis and Lua for BullMQ.
+#
+#  Free-tier budget: 750 instance-hours per workspace per month, shared across
+#  every free web service. Five services means ~150h each, so they MUST be
+#  allowed to sleep. Do not add an uptime pinger and do not re-add the Traefik
+#  healthCheck loop from proxy/dynamic.yml -- either one keeps all five awake
+#  and burns the whole month's budget in under a week.
+#
+#  `healthCheckPath` below is only read during a deploy, so it is safe. The
+#  gateway's own warm-up is safe too: it only fires on real traffic.
+#
+#  First deploy:
+#    1. Create the Neon database and the six roles (scripts/init-schemas.sql).
+#    2. Render Dashboard -> Blueprints -> New Blueprint Instance.
+#    3. Render prompts for every `sync: false` value. Paste them.
+#    4. Copy the five assigned hostnames into gateway/wrangler.toml, and the
+#       erp-jobs one back into JOBS_SERVICE_URL here.
+# =============================================================================
+
+# All free services must share one region. Change both this and every
+# `region:` below together -- a mismatch silently breaks Key Value networking.
+# Options: oregon | ohio | virginia | frankfurt | singapore
+
+services:
+  # ---------------------------------------------------------------------------
+  # Redis: Streams (domain events) + BullMQ (jobs)
+  # ---------------------------------------------------------------------------
+  # Free tier is 25 MB, in-memory only -- a restart drops queued jobs. That is
+  # the trade for escaping Upstash's per-command billing.
+  #
+  # `noeviction` is not optional: under any other policy Redis will evict live
+  # BullMQ keys when it hits 25 MB and jobs vanish with no error. See the note
+  # in .env.example.
+  #
+  # `ipAllowList: []` means no external access at all -- only services in this
+  # workspace can connect.
+  - type: keyvalue
+    name: erp-kv
+    plan: free
+    region: singapore
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
+
+  # ---------------------------------------------------------------------------
+  # auth-service is NOT here. It runs on Cloudflare Workers -- see
+  # services/auth/wrangler.toml.
+  #
+  # It is the only service on the critical path of the very first request: the
+  # SPA loads instantly from Cloudflare, then immediately checks the session,
+  # and on a free Render instance that call waited ~50 s for a cold start before
+  # the gateway's warm-up of these five had a chance to finish. It is also the
+  # only Node service that touches no Redis, which is what made it portable --
+  # crm holds BullMQ Queue objects and ioredis connections directly, and
+  # jobs-service is BullMQ end to end.
+  #
+  # The gateway reaches it over a service binding, so it has no public URL.
+  # ---------------------------------------------------------------------------
+
+  # ---------------------------------------------------------------------------
+  # crm-service -- Hono + Drizzle
+  # ---------------------------------------------------------------------------
+  - type: web
+    name: erp-crm
+    runtime: docker
+    plan: free
+    region: singapore
+    rootDir: services/crm
+    healthCheckPath: /healthz
+    buildFilter:
+      paths:
+        - services/crm/**
+    envVars:
+      - key: PORT
+        value: 3001
+      - key: DATABASE_URL
+        sync: false # postgres://crm_service:...?sslmode=require
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: erp-kv
+          property: connectionString
+      # Links every key in the group, INTERNAL_TOKEN included.
+      - fromGroup: erp-internal
+
+  # ---------------------------------------------------------------------------
+  # inventory-service -- Go + chi
+  # ---------------------------------------------------------------------------
+  - type: web
+    name: erp-inventory
+    runtime: docker
+    plan: free
+    region: singapore
+    rootDir: services/inventory
+    healthCheckPath: /healthz
+    buildFilter:
+      paths:
+        - services/inventory/**
+    envVars:
+      - key: PORT
+        value: 3002
+      # NOTE: sslmode=require, not the sslmode=disable in compose.yaml. Neon
+      # refuses plaintext and the Go service will fail to boot.
+      - key: DATABASE_URL
+        sync: false # postgres://inventory_service:...?sslmode=require
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: erp-kv
+          property: connectionString
+      # Links every key in the group, INTERNAL_TOKEN included.
+      - fromGroup: erp-internal
+      # Go reaches BullMQ through jobs-service's public URL -- there is no
+      # private network on the free plan. Fill this in after the first deploy,
+      # once Render has assigned erp-jobs its hostname.
+      - key: JOBS_SERVICE_URL
+        sync: false # https://erp-jobs-xxxx.onrender.com
+
+  # ---------------------------------------------------------------------------
+  # finance-service -- Go + chi, double-entry ledger
+  # ---------------------------------------------------------------------------
+  - type: web
+    name: erp-finance
+    runtime: docker
+    plan: free
+    region: singapore
+    rootDir: services/finance
+    healthCheckPath: /healthz
+    buildFilter:
+      paths:
+        - services/finance/**
+    envVars:
+      - key: PORT
+        value: 3003
+      - key: DATABASE_URL
+        sync: false # postgres://finance_service:...?sslmode=require
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: erp-kv
+          property: connectionString
+      # Links every key in the group, INTERNAL_TOKEN included.
+      - fromGroup: erp-internal
+      - key: JOBS_SERVICE_URL
+        sync: false # https://erp-jobs-xxxx.onrender.com
+
+  # ---------------------------------------------------------------------------
+  # document-service -- FastAPI + ReportLab, WITH the BullMQ worker inlined
+  # ---------------------------------------------------------------------------
+  # compose.yaml runs app.main and app.worker as two containers. Render's free
+  # tier has no background-worker type, so both run in one process here.
+  #
+  # The `&` means a crashed worker leaves the API serving happily and PDFs
+  # silently stop rendering. The durable fix is to start the worker from
+  # FastAPI's lifespan in app/main.py; this command is the zero-code-change
+  # version to get deployed today.
+  - type: web
+    name: erp-document
+    runtime: docker
+    plan: free
+    region: singapore
+    rootDir: services/document
+    healthCheckPath: /healthz
+    dockerCommand: sh -c "python -m app.worker & exec python -m app.main"
+    buildFilter:
+      paths:
+        - services/document/**
+    envVars:
+      - key: PORT
+        value: 3004
+      - key: DATABASE_URL
+        sync: false # postgresql://document_service:...?sslmode=require
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: erp-kv
+          property: connectionString
+      - key: WORKER_CONCURRENCY
+        value: 2 # 512 MB of RAM shared with uvicorn; 4 will OOM under load
+      - key: DOCUMENT_RETENTION_DAYS
+        value: 365
+      # --- Cloudflare R2, standing in for MinIO ------------------------------
+      # Links S3_ENDPOINT, S3_ACCESS_KEY, S3_SECRET_KEY and S3_BUCKET together.
+      - fromGroup: erp-storage
+
+  # ---------------------------------------------------------------------------
+  # jobs-service -- BullMQ queue owner, workers, schedules, Streams bridge
+  # ---------------------------------------------------------------------------
+  # Deliberately has no public router in proxy/dynamic.yml. On Render free
+  # everything is a public web service, so /internal/queues/:queue/jobs is now
+  # reachable from the internet and INTERNAL_TOKEN is the only thing in front
+  # of it. That is why it is `generateValue` below and not a literal.
+  - type: web
+    name: erp-jobs
+    runtime: docker
+    plan: free
+    region: singapore
+    rootDir: services/jobs
+    healthCheckPath: /healthz
+    buildFilter:
+      paths:
+        - services/jobs/**
+    envVars:
+      - key: PORT
+        value: 3007
+      - key: DATABASE_URL
+        sync: false # postgres://jobs_service:...?sslmode=require
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: erp-kv
+          property: connectionString
+      # Links every key in the group, INTERNAL_TOKEN included.
+      - fromGroup: erp-internal
+      - key: WORKER_CONCURRENCY
+        value: 3
+
+# =============================================================================
+#  Shared values
+# =============================================================================
+envVarGroups:
+  # One shared bearer for the Go -> jobs-service enqueue path. Generated by
+  # Render so it never exists in the repo, unlike the compose default.
+  - name: erp-internal
+    envVars:
+      - key: INTERNAL_TOKEN
+        generateValue: true
+
+  # Cloudflare R2 speaks the S3 API, so services/document/app/storage.py needs
+  # no changes beyond these four values -- with one exception noted in the
+  # deployment steps: boto3 needs region_name="auto" for R2.
+  - name: erp-storage
+    envVars:
+      - key: S3_ENDPOINT
+        sync: false # https://<account-id>.r2.cloudflarestorage.com
+      - key: S3_ACCESS_KEY
+        sync: false
+      - key: S3_SECRET_KEY
+        sync: false
+      - key: S3_BUCKET
+        value: erp-documents

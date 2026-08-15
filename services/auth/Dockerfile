@@ -3,7 +3,9 @@ FROM docker.io/oven/bun:1-alpine
 WORKDIR /app
 
 COPY package.json ./
-RUN bun install
+# --production keeps wrangler and the Workers types out of the local/compose
+# image; production runs on Cloudflare, not from this container.
+RUN bun install --production
 
 COPY src ./src
 
