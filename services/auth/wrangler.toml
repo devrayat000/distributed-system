@@ -37,15 +37,15 @@ workers_dev = false
 [vars]
 # The public origin the browser sees: the gateway, never this Worker. Cookie
 # domains, redirects and the `iss` claim are all derived from it.
-BETTER_AUTH_URL = "https://api.example.com"
+BETTER_AUTH_URL = "https://api.crm.rayat.dev"
 
 # Must equal the gateway's JWT_ISSUER / JWT_AUDIENCE byte for byte.
-JWT_ISSUER = "https://api.example.com"
-JWT_AUDIENCE = "api.example.com"
+JWT_ISSUER = "https://api.crm.rayat.dev"
+JWT_AUDIENCE = "api.crm.rayat.dev"
 
 # Parent of app./portal./api. -- leading dot so the session and jwt_token
 # cookies travel to all three.
-COOKIE_DOMAIN = ".example.com"
+COOKIE_DOMAIN = ".crm.rayat.dev"
 
 # Redundant while BETTER_AUTH_URL is https (env.ts derives it from the scheme),
 # but explicit here so terminating TLS elsewhere cannot silently downgrade it.
@@ -53,7 +53,7 @@ COOKIE_SECURE = "true"
 
 # Must equal the gateway's ALLOWED_ORIGINS, or Better-Auth and the gateway will
 # disagree about who is allowed to call.
-TRUSTED_ORIGINS = "https://app.example.com,https://portal.example.com"
+TRUSTED_ORIGINS = "https://crm.rayat.dev,https://portal.crm.rayat.dev"
 
 # --- Secrets, set with `wrangler secret put`, never in this file -------------
 #   DATABASE_URL         postgres://auth_service:...@ep-xxx.neon.tech/erp_crm_db?sslmode=require

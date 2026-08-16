@@ -8,82 +8,61 @@ import { BASE_PATH, JWT_TTL_SECONDS, type AuthEnv } from "./env.js";
 // -----------------------------------------------------------------------------
 // RBAC -- resources and actions for the B2B Lead-to-Cash ERP & CRM
 // -----------------------------------------------------------------------------
-const statement = {
-  crm: ["create", "read", "update", "delete"],
-  inventory: ["create", "read", "update", "delete"],
-  finance: ["create", "read", "update", "delete"],
-  document: ["create", "read", "update", "delete"],
+const FULL = ["create", "read", "update", "delete"] as const;
+const READ = ["read"] as const;
+
+const ac = createAccessControl({
+  crm: FULL,
+  inventory: FULL,
+  finance: FULL,
+  document: FULL,
+});
+
+const ORG_ROLES = {
+  admin: ac.newRole({ crm: FULL, inventory: FULL, finance: FULL, document: FULL }),
+  accountant: ac.newRole({ crm: READ, inventory: READ, finance: FULL, document: READ }),
+  sales_rep: ac.newRole({ crm: FULL, inventory: READ, finance: READ, document: READ }),
+  inventory_manager: ac.newRole({
+    crm: READ,
+    inventory: FULL,
+    finance: READ,
+    document: READ,
+  }),
+  member: ac.newRole({ crm: READ, inventory: READ, finance: READ, document: READ }),
 } as const;
 
-export const ac = createAccessControl(statement);
-
-export const adminRole = ac.newRole({
-  crm: ["create", "read", "update", "delete"],
-  inventory: ["create", "read", "update", "delete"],
-  finance: ["create", "read", "update", "delete"],
-  document: ["create", "read", "update", "delete"],
-});
-
-export const accountantRole = ac.newRole({
-  crm: ["read"],
-  inventory: ["read"],
-  finance: ["create", "read", "update", "delete"],
-  document: ["read"],
-});
-
-export const salesRepRole = ac.newRole({
-  crm: ["create", "read", "update", "delete"],
-  inventory: ["read"],
-  finance: ["read"],
-  document: ["read"],
-});
-
-export const inventoryManagerRole = ac.newRole({
-  crm: ["read"],
-  inventory: ["create", "read", "update", "delete"],
-  finance: ["read"],
-  document: ["read"],
-});
-
-export const memberRole = ac.newRole({
-  crm: ["read"],
-  inventory: ["read"],
-  finance: ["read"],
-  document: ["read"],
-});
-
-export const ORG_ROLES = {
-  admin: adminRole,
-  accountant: accountantRole,
-  sales_rep: salesRepRole,
-  inventory_manager: inventoryManagerRole,
-  member: memberRole,
-} as const;
-
-export type OrgRole = keyof typeof ORG_ROLES;
+type OrgRole = keyof typeof ORG_ROLES;
 
 // -----------------------------------------------------------------------------
 // Auth
 // -----------------------------------------------------------------------------
 
 /**
- * Build a Better-Auth instance for a given environment.
+ * The slice of a Better-Auth instance `lookupMemberRole` needs.
  *
- * This was module-scope. On Workers it cannot be: configuration arrives as a
- * per-request binding, so there is nothing to read at import time. The instance
- * is still built once per isolate (see `getAuth`), not once per request --
- * constructing it opens a database pool, and doing that on every request would
- * be ruinous.
+ * Naming the real instance type inside the options object would be circular --
+ * `betterAuth` infers a type parameterised on that very object -- so the
+ * self-reference goes through this instead.
  */
-export function createAuth(env: AuthEnv) {
-  // Assigned immediately below. `definePayload` only runs at request time, long
-  // after that, which is what makes the self-reference safe.
-  //
-  // Typed as the narrow slice `lookupMemberRole` actually uses rather than as
-  // the instance type: `betterAuth` infers a type parameterised on this very
-  // options object, so naming that type here would be circular. `instance`
-  // itself stays fully inferred, so callers keep the precise type.
-  let self!: AuthContextHolder;
+interface AuthContext {
+  $context: Promise<{
+    adapter: {
+      findOne<T>(data: {
+        model: string;
+        where: { field: string; value: string }[];
+      }): Promise<T | null>;
+    };
+  }>;
+}
+
+/**
+ * Deliberately unannotated: `Auth` below is its inferred return type, so
+ * spelling one out here would make the pair circular.
+ */
+function build(env: AuthEnv) {
+  // Assigned once `instance` exists. `definePayload` only runs at request time,
+  // long after that, which is what makes the self-reference safe.
+  let self!: AuthContext;
 
   const instance = betterAuth({
     database: getPool(env),
@@ -95,24 +74,16 @@ export function createAuth(env: AuthEnv) {
     session: {
       expiresIn: 60 * 60 * 24 * 7,
       updateAge: 60 * 60 * 24,
-      cookieCache: {
-        enabled: true,
-        maxAge: 5 * 60,
-      },
+      cookieCache: { enabled: true, maxAge: 5 * 60 },
     },
 
     advanced: {
       // Both SPAs live on sibling subdomains of the parent domain and talk to
       // the gateway on a third, so the session cookie has to be set on the
       // parent for any of it to travel.
-      crossSubDomainCookies: {
-        enabled: true,
-        domain: env.cookieDomain,
-      },
+      crossSubDomainCookies: { enabled: true, domain: env.cookieDomain },
       defaultCookieAttributes: {
         httpOnly: true,
-        // Was hardcoded `false` for local plain HTTP. Deriving it from the
-        // scheme means the production deploy cannot forget to flip it.
         secure: env.cookieSecure,
         sameSite: "lax",
       },
@@ -159,24 +130,19 @@ export function createAuth(env: AuthEnv) {
   return instance;
 }
 
-export type Auth = ReturnType<typeof createAuth>;
-export type Session = Auth["$Infer"]["Session"];
+export type Auth = ReturnType<typeof build>;
 
-/**
- * One instance per isolate.
- *
- * Bindings are stable for the life of an isolate, so the environment is
- * compared by the two fields that would actually invalidate the instance.
- */
 let cached: { key: string; auth: Auth } | null = null;
 
+/**
+ * One instance per isolate, not per request: constructing it opens a database
+ * pool. Bindings are stable for an isolate's lifetime, so the cache key covers
+ * only the fields that would genuinely invalidate it.
+ */
 export function getAuth(env: AuthEnv): Auth {
   const key = `${env.databaseUrl}|${env.baseUrl}|${env.jwtIssuer}`;
-  if (cached && cached.key === key) return cached.auth;
-
-  const auth = createAuth(env);
-  cached = { key, auth };
-  return auth;
+  if (cached?.key !== key) cached = { key, auth: build(env) };
+  return cached.auth;
 }
 
 // -----------------------------------------------------------------------------
@@ -191,12 +157,13 @@ export function getAuth(env: AuthEnv): Auth {
  * so it is read back through the plugin's own adapter -- which keeps us out of
  * the business of guessing Better-Auth's column naming.
  */
-async function buildJwtPayload(auth: AuthContextHolder, { user, session }: JwtPayloadInput) {
+async function buildJwtPayload(
+  auth: AuthContext,
+  { user, session }: { user: { id: string; email: string; name?: string | null }; session?: Record<string, unknown> | null },
+) {
   // activeOrganizationId is contributed by the organization plugin, so it is
   // not on Better-Auth's base session type.
-  const orgId =
-    (session as { activeOrganizationId?: string | null } | undefined)
-      ?.activeOrganizationId ?? null;
+  const orgId = (session?.activeOrganizationId as string | null | undefined) ?? null;
 
   return {
     sub: user.id,
@@ -207,23 +174,8 @@ async function buildJwtPayload(auth: AuthContextHolder, { user, session }: JwtPa
   };
 }
 
-/**
- * The slice of a Better-Auth instance this file needs in order to read a
- * member's role back through the plugin's own adapter.
- */
-interface AuthContextHolder {
-  $context: Promise<{
-    adapter: {
-      findOne<T>(data: {
-        model: string;
-        where: { field: string; value: string }[];
-      }): Promise<T | null>;
-    };
-  }>;
-}
-
 async function lookupMemberRole(
-  auth: AuthContextHolder,
+  auth: AuthContext,
   userId: string,
   organizationId: string,
 ): Promise<OrgRole> {
@@ -238,9 +190,7 @@ async function lookupMemberRole(
     });
 
     const role = member?.role;
-    if (role && role in ORG_ROLES) {
-      return role as OrgRole;
-    }
+    if (role && role in ORG_ROLES) return role as OrgRole;
   } catch (err) {
     console.error(
       "[auth-service] could not resolve member role, defaulting to `member`:",
@@ -250,9 +200,4 @@ async function lookupMemberRole(
 
   // Least privilege on any doubt.
   return "member";
-}
-
-interface JwtPayloadInput {
-  user: { id: string; email: string; name?: string | null };
-  session?: Record<string, unknown> | null;
 }

@@ -1,5 +1,5 @@
 import { getMigrations } from "better-auth/db/migration";
-import { createAuth } from "./auth.js";
+import { getAuth } from "./auth.js";
 import { getPool } from "./db.js";
 import type { AuthEnv } from "./env.js";
 
@@ -23,21 +23,51 @@ export async function runAuthMigrations(env: AuthEnv): Promise<void> {
 
   // scripts/init-schemas.sql pins `search_path` on the auth_service role, and
   // that is now the only thing putting these tables in the right schema. If
-  // migrations are run as a superuser instead, every Better-Auth table lands in
-  // `public` and the running service -- which does connect as auth_service --
+  // migrations run against the wrong search_path, every Better-Auth table lands
+  // in `public` and the running service -- which does connect as auth_service --
   // will not find any of them. Cheaper to refuse than to debug.
-  const { rows } = await pool.query<{ schema: string }>("SELECT current_schema() AS schema");
-  const schema = rows[0]?.schema;
-  if (schema !== "auth_domain") {
+  //
+  // Note that a search_path naming a schema that does not exist is not an
+  // error in Postgres: it silently falls through to the next entry. So
+  // "current_schema() is public" has two very different causes, and the
+  // difference is worth reporting rather than making the reader guess.
+  const { rows } = await pool.query<{
+    schema: string | null;
+    user: string;
+    has_schema: boolean;
+    search_path: string;
+  }>(
+    `SELECT current_schema()  AS schema,
+            current_user      AS user,
+            current_setting('search_path') AS search_path,
+            EXISTS (SELECT 1 FROM information_schema.schemata
+                     WHERE schema_name = 'auth_domain') AS has_schema`,
+  );
+
+  const state = rows[0];
+  if (state?.schema !== "auth_domain") {
+    const detail = !state?.has_schema
+      ? `the auth_domain schema does not exist in this database -- run ` +
+        `scripts/init-schemas.sql against it first (it creates the six schemas ` +
+        `and the six service roles, including auth_service and its search_path)`
+      : `auth_domain exists, but this connection does not resolve to it. ` +
+        `Connect as the auth_service role rather than "${state.user}"; ` +
+        `scripts/init-schemas.sql sets that role's default search_path. If you ` +
+        `are already auth_service, you are probably on Neon's pooled endpoint ` +
+        `("-pooler" in the host) -- use the direct endpoint to migrate.`;
+
     throw new Error(
-      `[auth-service] refusing to migrate: current_schema() is "${schema}", ` +
-        `expected "auth_domain". Connect as the auth_service role, whose ` +
-        `search_path is set by scripts/init-schemas.sql.`,
+      `[auth-service] refusing to migrate.\n` +
+        `  current_user   ${state?.user}\n` +
+        `  current_schema ${state?.schema}\n` +
+        `  search_path    ${state?.search_path}\n` +
+        `  auth_domain    ${state?.has_schema ? "exists" : "MISSING"}\n` +
+        `  ${detail}`,
     );
   }
 
   const { toBeAdded, toBeCreated, runMigrations } = await getMigrations(
-    createAuth(env).options,
+    getAuth(env).options,
   );
 
   const created = toBeCreated.map((t: { table: string }) => t.table);

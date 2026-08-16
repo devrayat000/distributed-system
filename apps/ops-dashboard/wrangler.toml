@@ -12,7 +12,7 @@
 name = "erp-ops-dashboard"
 compatibility_date = "2026-08-01"
 
-# routes = [{ pattern = "crm.rayat.dev", custom_domain = true }]
+routes = [{ pattern = "crm.rayat.dev", custom_domain = true }]
 
 [assets]
 # react-router.config.ts sets ssr: false, so the client build is the whole app.
