@@ -2,7 +2,7 @@
 #  ops-dashboard -- static SPA on Cloudflare, replacing the nginx container
 # =============================================================================
 #  Build and deploy:
-#    VITE_API_ORIGIN=https://api.example.com bun run build
+#    VITE_API_ORIGIN=https://api.crm.rayat.dev bun run build
 #    bunx wrangler deploy
 #
 #  VITE_API_ORIGIN is baked in at build time (app/lib/auth-client.ts reads it

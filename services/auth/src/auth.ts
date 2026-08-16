@@ -56,10 +56,14 @@ interface AuthContext {
 }
 
 /**
- * Deliberately unannotated: `Auth` below is its inferred return type, so
+ * A new instance per request. It must not be cached across requests: it holds
+ * the database pool, and Workers forbid touching an I/O object created by a
+ * different request handler.
+ *
+ * Deliberately unannotated -- `Auth` below is its inferred return type, so
  * spelling one out here would make the pair circular.
  */
-function build(env: AuthEnv) {
+export function getAuth(env: AuthEnv) {
   // Assigned once `instance` exists. `definePayload` only runs at request time,
   // long after that, which is what makes the self-reference safe.
   let self!: AuthContext;
@@ -130,20 +134,7 @@ function build(env: AuthEnv) {
   return instance;
 }
 
-export type Auth = ReturnType<typeof build>;
-
-let cached: { key: string; auth: Auth } | null = null;
-
-/**
- * One instance per isolate, not per request: constructing it opens a database
- * pool. Bindings are stable for an isolate's lifetime, so the cache key covers
- * only the fields that would genuinely invalidate it.
- */
-export function getAuth(env: AuthEnv): Auth {
-  const key = `${env.databaseUrl}|${env.baseUrl}|${env.jwtIssuer}`;
-  if (cached?.key !== key) cached = { key, auth: build(env) };
-  return cached.auth;
-}
+export type Auth = ReturnType<typeof getAuth>;
 
 // -----------------------------------------------------------------------------
 // JWT payload

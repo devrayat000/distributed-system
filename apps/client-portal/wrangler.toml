@@ -1,7 +1,7 @@
 # =============================================================================
 #  client-portal -- static SPA on Cloudflare, replacing the nginx container
 # =============================================================================
-#    VITE_API_ORIGIN=https://api.example.com bun run build
+#    VITE_API_ORIGIN=https://api.crm.rayat.dev bun run build
 #    bunx wrangler deploy
 # =============================================================================
 

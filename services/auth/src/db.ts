@@ -25,11 +25,12 @@ export function setPoolFactory(next: (env: AuthEnv) => Pool): void {
   factory = next;
 }
 
-/** Cached per process or isolate; rebuilding would open a connection per call. */
-let cached: { url: string; pool: Pool } | null = null;
-
+/**
+ * A new pool per call. It must not be cached across requests: the Neon pool
+ * holds a WebSocket, and Workers forbid touching an I/O object created by a
+ * different request handler.
+ */
 export function getPool(env: AuthEnv): Pool {
-  if (cached?.url === env.databaseUrl) return cached.pool;
   if (!factory) {
     throw new Error(
       "[auth-service] no Postgres driver registered -- the entry point must " +
@@ -41,8 +42,6 @@ export function getPool(env: AuthEnv): Pool {
   pool.on("error", (err) => {
     console.error("[auth-service] idle postgres client error:", err.message);
   });
-
-  cached = { url: env.databaseUrl, pool };
   return pool;
 }
 
