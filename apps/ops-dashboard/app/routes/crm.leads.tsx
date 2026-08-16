@@ -1,10 +1,25 @@
-import * as React from "react";
-import { useNavigate } from "react-router";
-import { api } from "~/lib/api";
+import {
+  Form,
+  Link,
+  redirect,
+  useNavigate,
+  useNavigation,
+} from "react-router";
+import type { Route } from "./+types/crm.leads";
+import { actionError, api } from "~/lib/api";
 import { canWrite } from "~/lib/auth-client";
+import { createResource, loadResourceList } from "~/lib/resource";
 import { useOrg } from "~/components/org-context";
-import { ResourcePage } from "~/components/resource-page";
-import { Button, ErrorNote, Field, Input, Modal, StatusBadge } from "~/components/ui";
+import { ResourcePage, type FormField } from "~/components/resource-page";
+import {
+  Button,
+  buttonClass,
+  ErrorNote,
+  Field,
+  Input,
+  Modal,
+  StatusBadge,
+} from "~/components/ui";
 import { date, humanize } from "~/lib/format";
 
 interface Lead {
@@ -19,20 +34,77 @@ interface Lead {
   createdAt: string;
 }
 
-export default function Leads() {
+const ENDPOINT = "/api/v1/crm/leads";
+
+const SOURCES = [
+  { value: "web", label: "Web" },
+  { value: "referral", label: "Referral" },
+  { value: "event", label: "Event" },
+  { value: "outbound", label: "Outbound" },
+  { value: "partner", label: "Partner" },
+];
+
+const CREATE_FIELDS: FormField[] = [
+  { name: "name", label: "Name", required: true },
+  { name: "email", label: "Email", type: "email", required: true },
+  { name: "company", label: "Company" },
+  { name: "phone", label: "Phone" },
+  { name: "source", label: "Source", type: "select", defaultValue: "web", options: SOURCES },
+  { name: "score", label: "Score", type: "number", hint: "0–100." },
+];
+
+export async function clientLoader({ request }: Route.ClientLoaderArgs) {
+  const list = await loadResourceList<Lead>(request, {
+    endpoint: ENDPOINT,
+    listKey: "leads",
+    defaultSort: "created_at",
+  });
+
+  const convertId = new URL(request.url).searchParams.get("convert");
+
+  return {
+    ...list,
+    converting: convertId
+      ? (list.rows.find((l) => l.id === convertId) ?? null)
+      : null,
+  };
+}
+
+export async function clientAction({ request }: Route.ClientActionArgs) {
+  const form = await request.clone().formData();
+
+  if (form.get("intent") === "convert") {
+    const amount = String(form.get("dealAmount") ?? "");
+    try {
+      await api.post(`/api/v1/crm/leads/${String(form.get("id"))}/convert`, {
+        createDeal: true,
+        dealTitle: String(form.get("dealTitle")),
+        dealAmount: amount ? Number(amount) : undefined,
+      });
+    } catch (err) {
+      return actionError(err);
+    }
+    // Conversion's whole point is the new deal, so land on it.
+    return redirect("/crm/deals");
+  }
+
+  return createResource(request, { endpoint: ENDPOINT, fields: CREATE_FIELDS });
+}
+
+export default function Leads({ loaderData, actionData }: Route.ComponentProps) {
   const { role } = useOrg();
-  const [converting, setConverting] = React.useState<Lead | null>(null);
-  const [reloadKey, setReloadKey] = React.useState(0);
+  const { rows, total, error, converting } = loaderData;
 
   return (
     <>
       <ResourcePage<Lead>
-        key={reloadKey}
         title="Leads"
         description="Unqualified interest, before it becomes an account and a deal."
-        endpoint="/api/v1/crm/leads"
-        listKey="leads"
         domain="crm"
+        rows={rows}
+        total={total}
+        error={error}
+        actionData={actionData}
         defaultSort="created_at"
         filters={[
           {
@@ -46,17 +118,7 @@ export default function Leads() {
               { value: "converted", label: "Converted" },
             ],
           },
-          {
-            name: "source",
-            label: "Sources",
-            options: [
-              { value: "web", label: "Web" },
-              { value: "referral", label: "Referral" },
-              { value: "event", label: "Event" },
-              { value: "outbound", label: "Outbound" },
-              { value: "partner", label: "Partner" },
-            ],
-          },
+          { name: "source", label: "Sources", options: SOURCES },
         ]}
         columns={[
           {
@@ -97,51 +159,25 @@ export default function Leads() {
             align: "right",
             render: (r) =>
               r.status !== "converted" && canWrite("crm", role) ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setConverting(r);
-                  }}
+                <Link
+                  to={`?convert=${r.id}`}
+                  onClick={(e) => e.stopPropagation()}
                 >
-                  Convert
-                </Button>
+                  <Button size="sm" variant="outline">
+                    Convert
+                  </Button>
+                </Link>
               ) : r.convertedDealId ? (
                 <span className="text-xs text-ink-3">Deal created</span>
               ) : null,
           },
         ]}
-        createFields={[
-          { name: "name", label: "Name", required: true },
-          { name: "email", label: "Email", type: "email", required: true },
-          { name: "company", label: "Company" },
-          { name: "phone", label: "Phone" },
-          {
-            name: "source",
-            label: "Source",
-            type: "select",
-            defaultValue: "web",
-            options: [
-              { value: "web", label: "Web" },
-              { value: "referral", label: "Referral" },
-              { value: "event", label: "Event" },
-              { value: "outbound", label: "Outbound" },
-              { value: "partner", label: "Partner" },
-            ],
-          },
-          { name: "score", label: "Score", type: "number", hint: "0–100." },
-        ]}
+        createFields={CREATE_FIELDS}
       />
 
-      <ConvertLeadModal
-        lead={converting}
-        onClose={() => setConverting(null)}
-        onDone={() => {
-          setConverting(null);
-          setReloadKey((k) => k + 1);
-        }}
-      />
+      {converting ? (
+        <ConvertLeadModal lead={converting} error={actionData?.error ?? null} />
+      ) : null}
     </>
   );
 }
@@ -152,60 +188,31 @@ export default function Leads() {
  */
 function ConvertLeadModal({
   lead,
-  onClose,
-  onDone,
+  error,
 }: {
-  lead: Lead | null;
-  onClose: () => void;
-  onDone: () => void;
+  lead: Lead;
+  error: string | null;
 }) {
   const navigate = useNavigate();
-  const [amount, setAmount] = React.useState("");
-  const [title, setTitle] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState<unknown>(null);
-
-  React.useEffect(() => {
-    if (!lead) return;
-    setTitle(`${lead.company ?? lead.name} opportunity`);
-    setAmount("");
-    setError(null);
-  }, [lead]);
-
-  if (!lead) return null;
-
-  async function convert() {
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await api.post<{ deal?: { id: string } }>(
-        `/api/v1/crm/leads/${lead!.id}/convert`,
-        {
-          createDeal: true,
-          dealTitle: title,
-          dealAmount: amount ? Number(amount) : undefined,
-        },
-      );
-      onDone();
-      if (result.deal?.id) navigate("/crm/deals");
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
+  const navigation = useNavigation();
+  const busy = navigation.state === "submitting";
 
   return (
     <Modal
       open
-      onClose={onClose}
+      onClose={() => void navigate("/crm/leads")}
       title={`Convert ${lead.name}`}
       footer={
         <>
-          <Button variant="outline" onClick={onClose} disabled={busy}>
+          <Link to="/crm/leads" className={buttonClass({ variant: "outline" })}>
             Cancel
-          </Button>
-          <Button variant="primary" onClick={convert} disabled={busy}>
+          </Link>
+          <Button
+            type="submit"
+            form="convert-lead-form"
+            variant="primary"
+            disabled={busy}
+          >
             {busy ? "Converting…" : "Convert"}
           </Button>
         </>
@@ -216,21 +223,21 @@ function ConvertLeadModal({
         the lead converted. All four writes share one transaction.
       </p>
 
-      <div className="space-y-3">
+      <Form method="post" id="convert-lead-form" className="space-y-3">
+        <input type="hidden" name="intent" value="convert" />
+        <input type="hidden" name="id" value={lead.id} />
+
         <Field label="Deal title">
-          <Input value={title} onChange={(e) => setTitle(e.target.value)} />
-        </Field>
-        <Field label="Deal amount" hint="Optional; can be set later.">
           <Input
-            type="number"
-            step="any"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            placeholder="50000"
+            name="dealTitle"
+            defaultValue={`${lead.company ?? lead.name} opportunity`}
           />
         </Field>
+        <Field label="Deal amount" hint="Optional; can be set later.">
+          <Input name="dealAmount" type="number" step="any" placeholder="50000" />
+        </Field>
         <ErrorNote error={error} />
-      </div>
+      </Form>
     </Modal>
   );
 }

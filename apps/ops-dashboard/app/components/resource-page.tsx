@@ -1,10 +1,21 @@
 import * as React from "react";
-import { api, ApiError } from "~/lib/api";
+import {
+  Form,
+  Link,
+  useLocation,
+  useNavigate,
+  useNavigation,
+  useSearchParams,
+  useSubmit,
+} from "react-router";
+import type { ActionFailure } from "~/lib/api";
+import { PAGE_SIZE, withoutParam, withParam } from "~/lib/resource";
 import { canWrite, WRITE_ROLES } from "~/lib/auth-client";
 import { useOrg } from "~/components/org-context";
 import { DataTable, Pagination, type Column } from "./data-table";
 import {
   Button,
+  buttonClass,
   Card,
   ErrorNote,
   Field,
@@ -19,7 +30,7 @@ import {
  * A create form is described, not written.
  *
  * Fifteen resources across three services all need the same list-search-
- * filter-paginate-create-delete page; only the columns and the fields differ.
+ * filter-paginate-create page; only the columns and the fields differ.
  */
 export interface FormField {
   name: string;
@@ -41,12 +52,14 @@ export interface FilterSpec {
 export interface ResourcePageProps<T> {
   title: string;
   description?: string;
-  /** e.g. "/api/v1/crm/accounts" */
-  endpoint: string;
-  /** The key the list lives under in the response envelope. */
-  listKey: string;
   /** Which service owns this, for the write-permission check. */
   domain: keyof typeof WRITE_ROLES;
+  /** From the route's clientLoader. */
+  rows: T[];
+  total: number;
+  error?: string | null;
+  /** From the route's clientAction, when a create failed validation. */
+  actionData?: ActionFailure | null;
   columns: Column<T>[];
   createFields?: FormField[];
   filters?: FilterSpec[];
@@ -59,14 +72,14 @@ export interface ResourcePageProps<T> {
   children?: React.ReactNode;
 }
 
-const PAGE_SIZE = 25;
-
 export function ResourcePage<T extends { id?: string }>({
   title,
   description,
-  endpoint,
-  listKey,
   domain,
+  rows,
+  total,
+  error,
+  actionData,
   columns,
   createFields,
   filters,
@@ -77,56 +90,24 @@ export function ResourcePage<T extends { id?: string }>({
   children,
 }: ResourcePageProps<T>) {
   const { role } = useOrg();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigation = useNavigation();
+  const location = useLocation();
+  const submit = useSubmit();
+
   const writable = canWrite(domain, role) && Boolean(createFields?.length);
 
-  const [rows, setRows] = React.useState<T[]>([]);
-  const [total, setTotal] = React.useState(0);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<unknown>(null);
+  const search = searchParams.get("q") ?? "";
+  const sort = searchParams.get("sort") ?? defaultSort;
+  const order = searchParams.get("order") === "asc" ? "asc" : "desc";
+  const offset = Number(searchParams.get("offset") ?? 0);
+  const creating = searchParams.has("new");
 
-  const [search, setSearch] = React.useState("");
-  const [debouncedSearch, setDebouncedSearch] = React.useState("");
-  const [filterValues, setFilterValues] = React.useState<Record<string, string>>({});
-  const [offset, setOffset] = React.useState(0);
-  const [sort, setSort] = React.useState(defaultSort);
-  const [order, setOrder] = React.useState<"asc" | "desc">("desc");
+  // Typing should not fire a request per keystroke. A ref and a timeout, not
+  // an effect: the debounce belongs to the event, not to the render.
+  const debounce = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [creating, setCreating] = React.useState(false);
-
-  // Typing should not fire a request per keystroke.
-  React.useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedSearch(search);
-      setOffset(0);
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [search]);
-
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await api.get<Record<string, unknown>>(endpoint, {
-        limit: PAGE_SIZE,
-        offset,
-        q: debouncedSearch || undefined,
-        sort,
-        order,
-        ...filterValues,
-      });
-      setRows((data[listKey] as T[]) ?? []);
-      setTotal(Number(data.total ?? (data[listKey] as T[])?.length ?? 0));
-    } catch (err) {
-      setError(err);
-      setRows([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [endpoint, listKey, offset, debouncedSearch, sort, order, filterValues]);
-
-  React.useEffect(() => {
-    void load();
-  }, [load]);
+  const newHref = `${location.pathname}?${withParam(searchParams, "new", "1")}`;
 
   return (
     <div>
@@ -137,9 +118,9 @@ export function ResourcePage<T extends { id?: string }>({
           <>
             {actions}
             {writable ? (
-              <Button variant="primary" onClick={() => setCreating(true)}>
+              <Link to={newHref} className={buttonClass({ variant: "primary" })}>
                 New
-              </Button>
+              </Link>
             ) : null}
           </>
         }
@@ -151,30 +132,41 @@ export function ResourcePage<T extends { id?: string }>({
 
       <Card className="mt-3">
         {searchable || filters?.length ? (
-          <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2.5">
+          // One GET form: searching keeps the filters, filtering keeps the
+          // search, and both reset paging by leaving `offset` out.
+          <Form
+            method="get"
+            className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2.5"
+          >
+            {sort ? <input type="hidden" name="sort" value={sort} /> : null}
+            <input type="hidden" name="order" value={order} />
+
             {searchable ? (
               <Input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                name="q"
+                defaultValue={search}
                 placeholder="Search…"
                 className="h-8 max-w-56"
                 aria-label={`Search ${title.toLowerCase()}`}
+                onChange={(e) => {
+                  const form = e.currentTarget.form;
+                  if (debounce.current) clearTimeout(debounce.current);
+                  debounce.current = setTimeout(
+                    () => void submit(form, { replace: true }),
+                    300,
+                  );
+                }}
               />
             ) : null}
 
             {filters?.map((filter) => (
               <Select
                 key={filter.name}
+                name={filter.name}
                 aria-label={filter.label}
                 className="h-8 w-auto"
-                value={filterValues[filter.name] ?? ""}
-                onChange={(e) => {
-                  setFilterValues((prev) => ({
-                    ...prev,
-                    [filter.name]: e.target.value,
-                  }));
-                  setOffset(0);
-                }}
+                defaultValue={searchParams.get(filter.name) ?? ""}
+                onChange={(e) => void submit(e.currentTarget.form)}
               >
                 <option value="">All {filter.label.toLowerCase()}</option>
                 {filter.options.map((option) => (
@@ -188,34 +180,37 @@ export function ResourcePage<T extends { id?: string }>({
             <span className="ml-auto text-xs text-ink-3">
               {total} {total === 1 ? "record" : "records"}
             </span>
-          </div>
+          </Form>
         ) : null}
 
         <DataTable
           columns={columns}
           rows={rows}
-          loading={loading}
+          loading={navigation.state === "loading"}
           onRowClick={onRowClick}
           sort={sort}
           order={order}
           onSortChange={(nextSort, nextOrder) => {
-            setSort(nextSort);
-            setOrder(nextOrder);
-            setOffset(0);
+            setSearchParams((prev) => {
+              prev.set("sort", nextSort);
+              prev.set("order", nextOrder);
+              prev.delete("offset");
+              return prev;
+            });
           }}
           emptyTitle={`No ${title.toLowerCase()} yet`}
           emptyDescription={
-            debouncedSearch
+            search
               ? "No records match that search."
               : writable
                 ? `Create the first one to get started.`
                 : undefined
           }
           emptyAction={
-            writable && !debouncedSearch ? (
-              <Button variant="primary" onClick={() => setCreating(true)}>
+            writable && !search ? (
+              <Link to={newHref} className={buttonClass({ variant: "primary" })}>
                 New
-              </Button>
+              </Link>
             ) : undefined
           }
         />
@@ -224,94 +219,63 @@ export function ResourcePage<T extends { id?: string }>({
           total={total}
           limit={PAGE_SIZE}
           offset={offset}
-          onChange={setOffset}
+          onChange={(next) =>
+            setSearchParams((prev) => {
+              prev.set("offset", String(next));
+              return prev;
+            })
+          }
         />
       </Card>
 
-      {createFields?.length ? (
+      {creating && createFields?.length ? (
         <CreateModal
-          open={creating}
-          onClose={() => setCreating(false)}
           title={`New ${title.replace(/s$/, "").toLowerCase()}`}
-          endpoint={endpoint}
           fields={createFields}
-          onCreated={() => {
-            setCreating(false);
-            void load();
-          }}
+          actionData={actionData}
+          closeTo={`${location.pathname}?${withoutParam(searchParams, "new")}`}
         />
       ) : null}
     </div>
   );
 }
 
+/**
+ * Posts to the clientAction of whichever route renders it. The action redirects
+ * on success, which is what closes this.
+ */
 export function CreateModal({
-  open,
-  onClose,
   title,
-  endpoint,
   fields,
-  onCreated,
+  actionData,
+  closeTo,
+  intent,
 }: {
-  open: boolean;
-  onClose: () => void;
   title: string;
-  endpoint: string;
   fields: FormField[];
-  onCreated: () => void;
+  actionData?: ActionFailure | null;
+  closeTo: string;
+  /** Set when the route's action serves more than one kind of write. */
+  intent?: string;
 }) {
-  const [values, setValues] = React.useState<Record<string, string>>({});
-  const [saving, setSaving] = React.useState(false);
-  const [error, setError] = React.useState<unknown>(null);
-
-  React.useEffect(() => {
-    if (!open) return;
-    setValues(
-      Object.fromEntries(
-        fields.filter((f) => f.defaultValue).map((f) => [f.name, f.defaultValue!]),
-      ),
-    );
-    setError(null);
-  }, [open, fields]);
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    setSaving(true);
-    setError(null);
-
-    try {
-      // Numbers must go over the wire as numbers: the services validate
-      // types, and "5" is not 5.
-      const body: Record<string, unknown> = {};
-      for (const field of fields) {
-        const raw = values[field.name];
-        if (raw === undefined || raw === "") continue;
-        body[field.name] = field.type === "number" ? Number(raw) : raw;
-      }
-
-      await api.post(endpoint, body);
-      onCreated();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setSaving(false);
-    }
-  }
+  const navigate = useNavigate();
+  const navigation = useNavigation();
+  const saving = navigation.state === "submitting";
 
   return (
     <Modal
-      open={open}
-      onClose={onClose}
+      open
+      onClose={() => void navigate(closeTo)}
       title={title}
       footer={
         <>
-          <Button variant="outline" onClick={onClose} disabled={saving}>
+          <Link to={closeTo} className={buttonClass({ variant: "outline" })}>
             Cancel
-          </Button>
+          </Link>
           <Button
-            variant="primary"
+            type="submit"
             form="resource-create-form"
-            onClick={(e) => submit(e as unknown as React.FormEvent)}
+            variant="primary"
             disabled={saving}
           >
             {saving ? "Saving…" : "Create"}
@@ -319,25 +283,23 @@ export function CreateModal({
         </>
       }
     >
-      <form id="resource-create-form" onSubmit={submit} className="space-y-3">
+      <Form method="post" id="resource-create-form" className="space-y-3">
+        {intent ? <input type="hidden" name="intent" value={intent} /> : null}
+
         {fields.map((field) => (
           <Field key={field.name} label={field.label} hint={field.hint}>
             {field.type === "textarea" ? (
               <Textarea
-                value={values[field.name] ?? ""}
+                name={field.name}
                 required={field.required}
                 placeholder={field.placeholder}
-                onChange={(e) =>
-                  setValues((v) => ({ ...v, [field.name]: e.target.value }))
-                }
+                defaultValue={field.defaultValue}
               />
             ) : field.type === "select" ? (
               <Select
-                value={values[field.name] ?? ""}
+                name={field.name}
                 required={field.required}
-                onChange={(e) =>
-                  setValues((v) => ({ ...v, [field.name]: e.target.value }))
-                }
+                defaultValue={field.defaultValue ?? ""}
               >
                 <option value="">Select…</option>
                 {field.options?.map((option) => (
@@ -348,45 +310,44 @@ export function CreateModal({
               </Select>
             ) : (
               <Input
+                name={field.name}
                 type={field.type ?? "text"}
                 step={field.type === "number" ? "any" : undefined}
-                value={values[field.name] ?? ""}
                 required={field.required}
                 placeholder={field.placeholder}
-                onChange={(e) =>
-                  setValues((v) => ({ ...v, [field.name]: e.target.value }))
-                }
+                defaultValue={field.defaultValue}
               />
             )}
           </Field>
         ))}
 
-        {error ? <ValidationError error={error} /> : null}
-      </form>
+        <ValidationError failure={actionData} />
+      </Form>
     </Modal>
   );
 }
 
 /** Surfaces the per-field issues the services return, not just the summary. */
-function ValidationError({ error }: { error: unknown }) {
-  if (error instanceof ApiError && Array.isArray(error.details)) {
+function ValidationError({ failure }: { failure?: ActionFailure | null }) {
+  if (!failure) return null;
+
+  if (failure.issues) {
     return (
       <div
         role="alert"
         className="rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger"
       >
-        <p className="font-medium">{error.message}</p>
+        <p className="font-medium">{failure.error}</p>
         <ul className="mt-1 list-inside list-disc">
-          {(error.details as { path?: (string | number)[]; message: string }[]).map(
-            (issue, i) => (
-              <li key={i}>
-                {issue.path?.join(".") ?? "field"}: {issue.message}
-              </li>
-            ),
-          )}
+          {failure.issues.map((issue, i) => (
+            <li key={i}>
+              {issue.path?.join(".") ?? "field"}: {issue.message}
+            </li>
+          ))}
         </ul>
       </div>
     );
   }
-  return <ErrorNote error={error} />;
+
+  return <ErrorNote error={failure.error} />;
 }

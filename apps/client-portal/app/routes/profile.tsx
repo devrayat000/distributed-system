@@ -1,10 +1,14 @@
-import { useSession } from "~/lib/auth-client";
-import { useOrg } from "~/components/org-context";
+import type { Route } from "./+types/profile";
+import { appContext } from "~/lib/session";
 import { Card, CardBody, CardHeader, PageHeader } from "~/components/ui";
 
-export default function Profile() {
-  const { data: session } = useSession();
-  const { activeOrg, organizations } = useOrg();
+export async function clientLoader() {
+  // Already resolved by the shell; this just reads the shared result.
+  return appContext();
+}
+
+export default function Profile({ loaderData }: Route.ComponentProps) {
+  const { user, activeOrg, organizations } = loaderData;
 
   return (
     <div>
@@ -14,8 +18,8 @@ export default function Profile() {
         <Card>
           <CardHeader title="You" />
           <CardBody className="space-y-2 text-sm">
-            <Row label="Name" value={session?.user.name || "—"} />
-            <Row label="Email" value={session?.user.email ?? "—"} />
+            <Row label="Name" value={user?.name || "—"} />
+            <Row label="Email" value={user?.email ?? "—"} />
           </CardBody>
         </Card>
 

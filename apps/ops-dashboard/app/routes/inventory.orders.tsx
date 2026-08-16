@@ -1,5 +1,7 @@
 import { useNavigate } from "react-router";
-import { ResourcePage } from "~/components/resource-page";
+import type { Route } from "./+types/inventory.orders";
+import { createResource, loadResourceList } from "~/lib/resource";
+import { ResourcePage, type FormField } from "~/components/resource-page";
 import { StatusBadge } from "~/components/ui";
 import { date, money } from "~/lib/format";
 
@@ -13,16 +15,37 @@ interface SalesOrder {
   created_at: string;
 }
 
-export default function SalesOrders() {
+const ENDPOINT = "/api/v1/inventory/sales-orders";
+
+const CREATE_FIELDS: FormField[] = [
+  { name: "account_id", label: "Account ID" },
+  { name: "warehouse_id", label: "Warehouse ID" },
+  { name: "currency", label: "Currency", defaultValue: "USD" },
+];
+
+export async function clientLoader({ request }: Route.ClientLoaderArgs) {
+  return loadResourceList<SalesOrder>(request, {
+    endpoint: ENDPOINT,
+    listKey: "sales_orders",
+  });
+}
+
+export async function clientAction({ request }: Route.ClientActionArgs) {
+  return createResource(request, { endpoint: ENDPOINT, fields: CREATE_FIELDS });
+}
+
+export default function SalesOrders({ loaderData, actionData }: Route.ComponentProps) {
   const navigate = useNavigate();
 
   return (
     <ResourcePage<SalesOrder>
       title="Sales orders"
       description="Opened automatically when a deal closes won, then fulfilled to draw down stock and trigger invoicing."
-      endpoint="/api/v1/inventory/sales-orders"
-      listKey="sales_orders"
       domain="inventory"
+      rows={loaderData.rows}
+      total={loaderData.total}
+      error={loaderData.error}
+      actionData={actionData}
       searchable={false}
       filters={[
         {
@@ -65,12 +88,8 @@ export default function SalesOrders() {
           render: (r) => date(r.created_at),
         },
       ]}
-      createFields={[
-        { name: "account_id", label: "Account ID" },
-        { name: "warehouse_id", label: "Warehouse ID" },
-        { name: "currency", label: "Currency", defaultValue: "USD" },
-      ]}
-      onRowClick={(row) => navigate(`/inventory/orders/${row.id}`)}
+      createFields={CREATE_FIELDS}
+      onRowClick={(row) => void navigate(`/inventory/orders/${row.id}`)}
     />
   );
 }

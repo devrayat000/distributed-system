@@ -1,7 +1,9 @@
-import * as React from "react";
 import { useNavigate } from "react-router";
+import type { Route } from "./+types/finance.invoices";
 import { api } from "~/lib/api";
-import { ResourcePage } from "~/components/resource-page";
+import { appContext } from "~/lib/session";
+import { createResource, loadResourceList } from "~/lib/resource";
+import { ResourcePage, type FormField } from "~/components/resource-page";
 import { Badge, Stat, StatusBadge } from "~/components/ui";
 import { date, money } from "~/lib/format";
 
@@ -27,17 +29,35 @@ interface Summary {
   overdue_amount: number;
 }
 
-export default function Invoices() {
-  const navigate = useNavigate();
-  const [summary, setSummary] = React.useState<Summary | null>(null);
+const ENDPOINT = "/api/v1/finance/invoices";
 
-  React.useEffect(() => {
-    void api
-      .get<Summary>("/api/v1/finance/summary")
-      .then(setSummary)
-      // The tiles are supplementary; the table below still works without them.
-      .catch(() => setSummary(null));
-  }, []);
+const CREATE_FIELDS: FormField[] = [
+  { name: "account_id", label: "Account ID" },
+  { name: "order_id", label: "Sales order ID", hint: "Optional; one invoice per order." },
+  { name: "amount", label: "Amount", type: "number", required: true },
+  { name: "due_in_days", label: "Payment terms (days)", type: "number", defaultValue: "30" },
+  { name: "notes", label: "Notes", type: "textarea" },
+];
+
+export async function clientLoader({ request }: Route.ClientLoaderArgs) {
+  await appContext();
+
+  const [list, summary] = await Promise.all([
+    loadResourceList<Invoice>(request, { endpoint: ENDPOINT, listKey: "invoices" }),
+    // The tiles are supplementary; the table below still works without them.
+    api.get<Summary>("/api/v1/finance/summary").catch(() => null),
+  ]);
+
+  return { ...list, summary };
+}
+
+export async function clientAction({ request }: Route.ClientActionArgs) {
+  return createResource(request, { endpoint: ENDPOINT, fields: CREATE_FIELDS });
+}
+
+export default function Invoices({ loaderData, actionData }: Route.ComponentProps) {
+  const navigate = useNavigate();
+  const { rows, total, error, summary } = loaderData;
 
   const today = new Date().toISOString().slice(0, 10);
 
@@ -45,9 +65,11 @@ export default function Invoices() {
     <ResourcePage<Invoice>
       title="Invoices"
       description="Issuing posts the receivable; paying posts the cash. Both happen in the same transaction as the status change."
-      endpoint="/api/v1/finance/invoices"
-      listKey="invoices"
       domain="finance"
+      rows={rows}
+      total={total}
+      error={error}
+      actionData={actionData}
       searchable={false}
       filters={[
         {
@@ -100,14 +122,8 @@ export default function Invoices() {
           ),
         },
       ]}
-      createFields={[
-        { name: "account_id", label: "Account ID" },
-        { name: "order_id", label: "Sales order ID", hint: "Optional; one invoice per order." },
-        { name: "amount", label: "Amount", type: "number", required: true },
-        { name: "due_in_days", label: "Payment terms (days)", type: "number", defaultValue: "30" },
-        { name: "notes", label: "Notes", type: "textarea" },
-      ]}
-      onRowClick={(row) => navigate(`/finance/invoices/${row.id}`)}
+      createFields={CREATE_FIELDS}
+      onRowClick={(row) => void navigate(`/finance/invoices/${row.id}`)}
     >
       {summary ? (
         <div className="mb-1 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

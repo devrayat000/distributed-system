@@ -1,17 +1,24 @@
-import * as React from "react";
-import { api } from "~/lib/api";
+import {
+  Link,
+  useFetcher,
+  useLocation,
+  useSearchParams,
+} from "react-router";
+import type { Route } from "./+types/crm.deals";
+import { actionError, api, withError } from "~/lib/api";
+import { appContext } from "~/lib/session";
 import { canWrite } from "~/lib/auth-client";
+import { createResource, withoutParam, withParam } from "~/lib/resource";
 import { useOrg } from "~/components/org-context";
-import { CreateModal } from "~/components/resource-page";
+import { CreateModal, type FormField } from "~/components/resource-page";
 import { DataTable, type Column } from "~/components/data-table";
 import {
-  Button,
+  buttonClass,
   Card,
   CardHeader,
   ErrorNote,
   PageHeader,
   Select,
-  Skeleton,
   StatusBadge,
 } from "~/components/ui";
 import { date, money, number } from "~/lib/format";
@@ -38,54 +45,73 @@ interface Deal {
   createdAt: string;
 }
 
-export default function Deals() {
-  const { role } = useOrg();
-  const writable = canWrite("crm", role);
+const ENDPOINT = "/api/v1/crm/deals";
 
-  const [deals, setDeals] = React.useState<Deal[]>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<unknown>(null);
-  const [view, setView] = React.useState<"board" | "table">("board");
-  const [creating, setCreating] = React.useState(false);
+const CREATE_FIELDS: FormField[] = [
+  { name: "title", label: "Title", required: true, placeholder: "Enterprise plan renewal" },
+  { name: "amount", label: "Amount", type: "number", required: true },
+  { name: "accountId", label: "Account ID", hint: "Optional; links the deal to an account." },
+  { name: "probability", label: "Probability", type: "number", defaultValue: "10" },
+  { name: "expectedCloseDate", label: "Expected close", type: "date" },
+];
 
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await api.get<{ deals: Deal[] }>("/api/v1/crm/deals", {
-        limit: 500,
-        sort: "amount",
-        order: "desc",
-      });
-      setDeals(data.deals ?? []);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+export async function clientLoader() {
+  await appContext();
 
-  React.useEffect(() => {
-    void load();
-  }, [load]);
+  return withError<{ deals: Deal[] }>({ deals: [] }, async () => {
+    const data = await api.get<{ deals: Deal[] }>(ENDPOINT, {
+      limit: 500,
+      sort: "amount",
+      order: "desc",
+    });
+    return { deals: data.deals ?? [] };
+  });
+}
+
+export async function clientAction({ request }: Route.ClientActionArgs) {
+  const form = await request.clone().formData();
 
   /**
    * Stage changes go through the dedicated endpoint, never a generic PATCH.
    * That is what keeps deal.closed_won firing exactly once, so inventory never
    * opens two sales orders for the same deal.
    */
-  async function moveStage(deal: Deal, stage: string) {
-    // Optimistic: the board should not flicker back to the old column while
-    // the request is in flight.
-    setDeals((prev) => prev.map((d) => (d.id === deal.id ? { ...d, stage } : d)));
+  if (form.get("intent") === "move-stage") {
     try {
-      await api.patch(`/api/v1/crm/deals/${deal.id}/stage`, { stage });
-      await load();
+      await api.patch(`${ENDPOINT}/${String(form.get("id"))}/stage`, {
+        stage: String(form.get("stage")),
+      });
     } catch (err) {
-      setError(err);
-      await load();
+      return actionError(err);
     }
+    return null;
   }
+
+  return createResource(request, { endpoint: ENDPOINT, fields: CREATE_FIELDS });
+}
+
+export default function Deals({ loaderData, actionData }: Route.ComponentProps) {
+  const { role } = useOrg();
+  const writable = canWrite("crm", role);
+
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const fetcher = useFetcher();
+
+  const view = searchParams.get("view") === "table" ? "table" : "board";
+  const creating = searchParams.has("new");
+
+  // The board must not flicker back to the old column while the request is in
+  // flight, so the in-flight submission is folded into the rendered list.
+  const moving = fetcher.formData;
+  const deals = moving
+    ? loaderData.deals.map((d) =>
+        d.id === moving.get("id") ? { ...d, stage: String(moving.get("stage")) } : d,
+      )
+    : loaderData.deals;
+
+  const moveStage = (id: string, stage: string) =>
+    void fetcher.submit({ intent: "move-stage", id, stage }, { method: "post" });
 
   const columns: Column<Deal>[] = [
     { key: "title", header: "Deal", render: (r) => <span className="font-medium">{r.title}</span> },
@@ -103,7 +129,7 @@ export default function Deals() {
             className="h-7 w-auto text-xs"
             aria-label={`Change stage for ${r.title}`}
             value={r.stage}
-            onChange={(e) => void moveStage(r, e.target.value)}
+            onChange={(e) => moveStage(r.id, e.target.value)}
           >
             {STAGES.map((s) => (
               <option key={s.value} value={s.value}>
@@ -129,22 +155,29 @@ export default function Deals() {
         description="The sales pipeline. Closing a deal as won opens a sales order downstream."
         actions={
           <>
-            <Button
-              variant={view === "board" ? "secondary" : "ghost"}
-              onClick={() => setView("board")}
+            <Link
+              to={viewHref(location.pathname, searchParams, "board")}
+              className={buttonClass({
+                variant: view === "board" ? "secondary" : "ghost",
+              })}
             >
               Board
-            </Button>
-            <Button
-              variant={view === "table" ? "secondary" : "ghost"}
-              onClick={() => setView("table")}
+            </Link>
+            <Link
+              to={viewHref(location.pathname, searchParams, "table")}
+              className={buttonClass({
+                variant: view === "table" ? "secondary" : "ghost",
+              })}
             >
               Table
-            </Button>
+            </Link>
             {writable ? (
-              <Button variant="primary" onClick={() => setCreating(true)}>
+              <Link
+                to={`${location.pathname}?${withParam(searchParams, "new", "1")}`}
+                className={buttonClass({ variant: "primary" })}
+              >
                 New deal
-              </Button>
+              </Link>
             ) : null}
           </>
         }
@@ -165,11 +198,9 @@ export default function Deals() {
         </Card>
       </div>
 
-      <ErrorNote error={error} />
+      <ErrorNote error={loaderData.error ?? fetcher.data?.error} />
 
-      {loading ? (
-        <Skeleton className="mt-3 h-64 w-full" />
-      ) : view === "board" ? (
+      {view === "board" ? (
         <div className="mt-3 grid gap-3 lg:grid-cols-3">
           {OPEN_STAGES.map((stage) => {
             const inStage = deals.filter((d) => d.stage === stage.value);
@@ -201,7 +232,7 @@ export default function Deals() {
                             className="mt-2 h-7 text-xs"
                             aria-label={`Move ${deal.title}`}
                             value={deal.stage}
-                            onChange={(e) => void moveStage(deal, e.target.value)}
+                            onChange={(e) => moveStage(deal.id, e.target.value)}
                           >
                             {STAGES.map((s) => (
                               <option key={s.value} value={s.value}>
@@ -224,23 +255,18 @@ export default function Deals() {
         </Card>
       )}
 
-      <CreateModal
-        open={creating}
-        onClose={() => setCreating(false)}
-        title="New deal"
-        endpoint="/api/v1/crm/deals"
-        onCreated={() => {
-          setCreating(false);
-          void load();
-        }}
-        fields={[
-          { name: "title", label: "Title", required: true, placeholder: "Enterprise plan renewal" },
-          { name: "amount", label: "Amount", type: "number", required: true },
-          { name: "accountId", label: "Account ID", hint: "Optional; links the deal to an account." },
-          { name: "probability", label: "Probability", type: "number", defaultValue: "10" },
-          { name: "expectedCloseDate", label: "Expected close", type: "date" },
-        ]}
-      />
+      {creating ? (
+        <CreateModal
+          title="New deal"
+          fields={CREATE_FIELDS}
+          actionData={actionData}
+          closeTo={`${location.pathname}?${withoutParam(searchParams, "new")}`}
+        />
+      ) : null}
     </div>
   );
+}
+
+function viewHref(pathname: string, params: URLSearchParams, view: string) {
+  return `${pathname}?${withParam(params, "view", view)}`;
 }

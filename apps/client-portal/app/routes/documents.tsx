@@ -1,5 +1,6 @@
-import * as React from "react";
-import { api, downloadFile } from "~/lib/api";
+import type { Route } from "./+types/documents";
+import { api, downloadFile, withError } from "~/lib/api";
+import { appContext } from "~/lib/session";
 import { DataTable } from "~/components/data-table";
 import {
   Button,
@@ -21,30 +22,24 @@ interface RenderedDoc {
   created_at: string;
 }
 
-export default function Documents() {
-  const [documents, setDocuments] = React.useState<RenderedDoc[]>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<unknown>(null);
+export async function clientLoader() {
+  await appContext();
 
-  React.useEffect(() => {
-    void (async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const data = await api.get<{ documents: RenderedDoc[] }>("/api/v1/documents", {
-          limit: 100,
-        });
-        // Internal reports are not the client's business.
-        setDocuments(
-          (data.documents ?? []).filter((d) => !d.document_type.startsWith("report:")),
-        );
-      } catch (err) {
-        setError(err);
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, []);
+  return withError<{ documents: RenderedDoc[] }>({ documents: [] }, async () => {
+    const data = await api.get<{ documents: RenderedDoc[] }>("/api/v1/documents", {
+      limit: 100,
+    });
+    // Internal reports are not the client's business.
+    return {
+      documents: (data.documents ?? []).filter(
+        (d) => !d.document_type.startsWith("report:"),
+      ),
+    };
+  });
+}
+
+export default function Documents({ loaderData }: Route.ComponentProps) {
+  const { documents, error } = loaderData;
 
   return (
     <div>
@@ -58,7 +53,6 @@ export default function Documents() {
       <Card>
         <CardHeader title="All documents" />
         <DataTable
-          loading={loading}
           rows={documents}
           emptyTitle="No documents yet"
           emptyDescription="A PDF appears here once an invoice or quote has been issued to you."
@@ -73,7 +67,11 @@ export default function Documents() {
                 </div>
               ),
             },
-            { key: "status", header: "Status", render: (r) => <StatusBadge status={r.status} /> },
+            {
+              key: "status",
+              header: "Status",
+              render: (r) => <StatusBadge status={r.status} />,
+            },
             {
               key: "size",
               header: "Size",
@@ -91,6 +89,8 @@ export default function Documents() {
               key: "download",
               header: "",
               align: "right",
+              // A download is a stream to disk, not a data mutation, so it
+              // stays a plain handler rather than an action.
               render: (r) =>
                 r.status === "completed" ? (
                   <Button

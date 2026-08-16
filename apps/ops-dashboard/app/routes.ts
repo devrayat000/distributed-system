@@ -9,6 +9,8 @@ export default [
   // Unauthenticated: outside the shell, which redirects to /login itself.
   route("login", "routes/login.tsx"),
   route("onboarding", "routes/onboarding.tsx"),
+  // Action-only: sign-out and organization switching, posted to from the shell.
+  route("session", "routes/session.tsx"),
 
   layout("components/shell-route.tsx", [
     index("routes/dashboard.tsx"),

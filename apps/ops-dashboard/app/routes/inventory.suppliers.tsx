@@ -1,4 +1,6 @@
-import { ResourcePage } from "~/components/resource-page";
+import type { Route } from "./+types/inventory.suppliers";
+import { createResource, loadResourceList } from "~/lib/resource";
+import { ResourcePage, type FormField } from "~/components/resource-page";
 import { date } from "~/lib/format";
 
 interface Supplier {
@@ -10,14 +12,42 @@ interface Supplier {
   created_at: string;
 }
 
-export default function Suppliers() {
+const ENDPOINT = "/api/v1/inventory/suppliers";
+
+const CREATE_FIELDS: FormField[] = [
+  { name: "name", label: "Name", required: true },
+  { name: "email", label: "Email", type: "email" },
+  { name: "phone", label: "Phone" },
+  {
+    name: "lead_time_days",
+    label: "Lead time (days)",
+    type: "number",
+    defaultValue: "7",
+  },
+  { name: "address", label: "Address", type: "textarea" },
+];
+
+export async function clientLoader({ request }: Route.ClientLoaderArgs) {
+  return loadResourceList<Supplier>(request, {
+    endpoint: ENDPOINT,
+    listKey: "suppliers",
+  });
+}
+
+export async function clientAction({ request }: Route.ClientActionArgs) {
+  return createResource(request, { endpoint: ENDPOINT, fields: CREATE_FIELDS });
+}
+
+export default function Suppliers({ loaderData, actionData }: Route.ComponentProps) {
   return (
     <ResourcePage<Supplier>
       title="Suppliers"
       description="Who you buy from, and how long they take."
-      endpoint="/api/v1/inventory/suppliers"
-      listKey="suppliers"
       domain="inventory"
+      rows={loaderData.rows}
+      total={loaderData.total}
+      error={loaderData.error}
+      actionData={actionData}
       searchable={false}
       columns={[
         {
@@ -40,18 +70,7 @@ export default function Suppliers() {
           render: (r) => date(r.created_at),
         },
       ]}
-      createFields={[
-        { name: "name", label: "Name", required: true },
-        { name: "email", label: "Email", type: "email" },
-        { name: "phone", label: "Phone" },
-        {
-          name: "lead_time_days",
-          label: "Lead time (days)",
-          type: "number",
-          defaultValue: "7",
-        },
-        { name: "address", label: "Address", type: "textarea" },
-      ]}
+      createFields={CREATE_FIELDS}
     />
   );
 }

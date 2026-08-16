@@ -1,11 +1,22 @@
 import * as React from "react";
-import { Link, useParams } from "react-router";
-import { api } from "~/lib/api";
+import {
+  Form,
+  Link,
+  redirect,
+  useFetcher,
+  useNavigate,
+  useNavigation,
+} from "react-router";
+import type { Route } from "./+types/crm.quote-detail";
+import { actionError, api } from "~/lib/api";
+import { appContext } from "~/lib/session";
 import { canWrite } from "~/lib/auth-client";
+import { withoutParams } from "~/lib/resource";
 import { useOrg } from "~/components/org-context";
 import { DataTable } from "~/components/data-table";
 import {
   Button,
+  buttonClass,
   Card,
   CardBody,
   CardHeader,
@@ -14,7 +25,6 @@ import {
   Input,
   Modal,
   PageHeader,
-  Skeleton,
   StatusBadge,
 } from "~/components/ui";
 import { date, money } from "~/lib/format";
@@ -45,63 +55,71 @@ interface Line {
   lineTotal: string;
 }
 
-export default function QuoteDetail() {
-  const { id } = useParams();
+export async function clientLoader({ params, request }: Route.ClientLoaderArgs) {
+  await appContext();
+
+  const [quoteRes, linesRes] = await Promise.all([
+    api.get<{ quote: Quote }>(`/api/v1/crm/quotes/${params.id}`),
+    api.get<{ lines: Line[] }>(`/api/v1/crm/quotes/${params.id}/lines`),
+  ]);
+
+  return {
+    quote: quoteRes.quote,
+    lines: linesRes.lines ?? [],
+    addingLine: new URL(request.url).searchParams.has("add-line"),
+  };
+}
+
+export async function clientAction({ params, request }: Route.ClientActionArgs) {
+  const form = await request.formData();
+  const base = `/api/v1/crm/quotes/${params.id}`;
+
+  try {
+    switch (form.get("intent")) {
+      case "set-status":
+        await api.patch(`${base}/status`, { status: String(form.get("status")) });
+        break;
+
+      case "remove-line":
+        await api.delete(`${base}/lines/${String(form.get("lineId"))}`);
+        break;
+
+      case "add-line":
+        await api.post(`${base}/lines`, {
+          description: String(form.get("description")),
+          skuCode: String(form.get("skuCode") ?? "") || undefined,
+          quantity: Number(form.get("quantity") || 1),
+          unitPrice: Number(form.get("unitPrice") || 0),
+          discountPct: Number(form.get("discountPct") || 0),
+          taxRate: Number(form.get("taxRate") || 0),
+        });
+        break;
+
+      default:
+        return null;
+    }
+  } catch (err) {
+    return actionError(err);
+  }
+
+  // Totals are recomputed server-side from the lines, so the page is reloaded
+  // rather than patched locally.
+  return redirect(withoutParams(request, "add-line"));
+}
+
+export default function QuoteDetail({
+  loaderData,
+  actionData,
+}: Route.ComponentProps) {
+  const { quote, lines, addingLine } = loaderData;
   const { role } = useOrg();
   const writable = canWrite("crm", role);
-
-  const [quote, setQuote] = React.useState<Quote | null>(null);
-  const [lines, setLines] = React.useState<Line[]>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<unknown>(null);
-  const [addingLine, setAddingLine] = React.useState(false);
-
-  const load = React.useCallback(async () => {
-    if (!id) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const [quoteRes, linesRes] = await Promise.all([
-        api.get<{ quote: Quote }>(`/api/v1/crm/quotes/${id}`),
-        api.get<{ lines: Line[] }>(`/api/v1/crm/quotes/${id}/lines`),
-      ]);
-      setQuote(quoteRes.quote);
-      setLines(linesRes.lines ?? []);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setLoading(false);
-    }
-  }, [id]);
-
-  React.useEffect(() => {
-    void load();
-  }, [load]);
-
-  async function setStatus(status: string) {
-    setError(null);
-    try {
-      await api.patch(`/api/v1/crm/quotes/${id}/status`, { status });
-      await load();
-    } catch (err) {
-      setError(err);
-    }
-  }
-
-  async function removeLine(lineId: string) {
-    setError(null);
-    try {
-      await api.delete(`/api/v1/crm/quotes/${id}/lines/${lineId}`);
-      await load();
-    } catch (err) {
-      setError(err);
-    }
-  }
-
-  if (loading) return <Skeleton className="h-64 w-full" />;
-  if (!quote) return <ErrorNote error={error ?? "Quote not found."} />;
+  const fetcher = useFetcher();
 
   const isDraft = quote.status === "draft";
+
+  const setStatus = (status: string) =>
+    void fetcher.submit({ intent: "set-status", status }, { method: "post" });
 
   return (
     <div>
@@ -118,16 +136,16 @@ export default function QuoteDetail() {
           writable ? (
             <>
               {isDraft ? (
-                <Button variant="primary" onClick={() => void setStatus("sent")}>
+                <Button variant="primary" onClick={() => setStatus("sent")}>
                   Send quote
                 </Button>
               ) : null}
               {quote.status === "sent" ? (
                 <>
-                  <Button variant="primary" onClick={() => void setStatus("accepted")}>
+                  <Button variant="primary" onClick={() => setStatus("accepted")}>
                     Mark accepted
                   </Button>
-                  <Button variant="outline" onClick={() => void setStatus("rejected")}>
+                  <Button variant="outline" onClick={() => setStatus("rejected")}>
                     Mark rejected
                   </Button>
                 </>
@@ -137,7 +155,7 @@ export default function QuoteDetail() {
         }
       />
 
-      <ErrorNote error={error} />
+      <ErrorNote error={fetcher.data?.error} />
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
@@ -150,9 +168,9 @@ export default function QuoteDetail() {
             }
             action={
               writable && isDraft ? (
-                <Button size="sm" onClick={() => setAddingLine(true)}>
+                <Link to="?add-line=1" className={buttonClass({ size: "sm" })}>
                   Add line
-                </Button>
+                </Link>
               ) : null
             }
           />
@@ -181,7 +199,9 @@ export default function QuoteDetail() {
                 key: "total",
                 header: "Total",
                 align: "right",
-                render: (r) => <span className="font-medium">{money(r.lineTotal, quote.currency)}</span>,
+                render: (r) => (
+                  <span className="font-medium">{money(r.lineTotal, quote.currency)}</span>
+                ),
               },
               {
                 key: "remove",
@@ -189,7 +209,16 @@ export default function QuoteDetail() {
                 align: "right",
                 render: (r) =>
                   writable && isDraft ? (
-                    <Button size="sm" variant="ghost" onClick={() => void removeLine(r.id)}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        void fetcher.submit(
+                          { intent: "remove-line", lineId: r.id },
+                          { method: "post" },
+                        )
+                      }
+                    >
                       Remove
                     </Button>
                   ) : null,
@@ -230,15 +259,12 @@ export default function QuoteDetail() {
         </div>
       </div>
 
-      <AddLineModal
-        open={addingLine}
-        quoteId={id!}
-        onClose={() => setAddingLine(false)}
-        onAdded={() => {
-          setAddingLine(false);
-          void load();
-        }}
-      />
+      {addingLine ? (
+        <AddLineModal
+          closeTo={`/crm/quotes/${quote.id}`}
+          error={actionData?.error ?? null}
+        />
+      ) : null}
     </div>
   );
 }
@@ -253,105 +279,62 @@ function Row({ label, value }: { label: string; value: React.ReactNode }) {
 }
 
 function AddLineModal({
-  open,
-  quoteId,
-  onClose,
-  onAdded,
+  closeTo,
+  error,
 }: {
-  open: boolean;
-  quoteId: string;
-  onClose: () => void;
-  onAdded: () => void;
+  closeTo: string;
+  error: string | null;
 }) {
-  const [form, setForm] = React.useState({
-    description: "",
-    skuCode: "",
-    quantity: "1",
-    unitPrice: "",
-    discountPct: "0",
-    taxRate: "0",
-  });
-  const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState<unknown>(null);
-
-  React.useEffect(() => {
-    if (open) setError(null);
-  }, [open]);
-
-  async function submit() {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.post(`/api/v1/crm/quotes/${quoteId}/lines`, {
-        description: form.description,
-        skuCode: form.skuCode || undefined,
-        quantity: Number(form.quantity || 1),
-        unitPrice: Number(form.unitPrice || 0),
-        discountPct: Number(form.discountPct || 0),
-        taxRate: Number(form.taxRate || 0),
-      });
-      setForm({
-        description: "",
-        skuCode: "",
-        quantity: "1",
-        unitPrice: "",
-        discountPct: "0",
-        taxRate: "0",
-      });
-      onAdded();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const set = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) =>
-    setForm((f) => ({ ...f, [key]: e.target.value }));
+  const navigate = useNavigate();
+  const navigation = useNavigation();
+  const busy = navigation.state === "submitting";
 
   return (
     <Modal
-      open={open}
-      onClose={onClose}
+      open
+      onClose={() => void navigate(closeTo)}
       title="Add line item"
       footer={
         <>
-          <Button variant="outline" onClick={onClose} disabled={busy}>
+          <Link to={closeTo} className={buttonClass({ variant: "outline" })}>
             Cancel
-          </Button>
+          </Link>
           <Button
+            type="submit"
+            form="add-line-form"
             variant="primary"
-            onClick={submit}
-            disabled={busy || !form.description}
+            disabled={busy}
           >
             {busy ? "Adding…" : "Add line"}
           </Button>
         </>
       }
     >
-      <div className="space-y-3">
+      <Form method="post" id="add-line-form" className="space-y-3">
+        <input type="hidden" name="intent" value="add-line" />
+
         <Field label="Description">
-          <Input value={form.description} onChange={set("description")} required />
+          <Input name="description" required />
         </Field>
         <Field label="SKU" hint="Free text: SKUs live in the inventory service.">
-          <Input value={form.skuCode} onChange={set("skuCode")} />
+          <Input name="skuCode" />
         </Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Quantity">
-            <Input type="number" step="any" value={form.quantity} onChange={set("quantity")} />
+            <Input name="quantity" type="number" step="any" defaultValue="1" />
           </Field>
           <Field label="Unit price">
-            <Input type="number" step="any" value={form.unitPrice} onChange={set("unitPrice")} />
+            <Input name="unitPrice" type="number" step="any" />
           </Field>
           <Field label="Discount %">
-            <Input type="number" step="any" value={form.discountPct} onChange={set("discountPct")} />
+            <Input name="discountPct" type="number" step="any" defaultValue="0" />
           </Field>
           <Field label="Tax %">
-            <Input type="number" step="any" value={form.taxRate} onChange={set("taxRate")} />
+            <Input name="taxRate" type="number" step="any" defaultValue="0" />
           </Field>
         </div>
         <ErrorNote error={error} />
-      </div>
+      </Form>
     </Modal>
   );
 }

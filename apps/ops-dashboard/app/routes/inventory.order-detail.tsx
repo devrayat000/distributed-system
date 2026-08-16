@@ -1,6 +1,7 @@
-import * as React from "react";
-import { Link, useParams } from "react-router";
-import { api } from "~/lib/api";
+import { Form, Link, useNavigation } from "react-router";
+import type { Route } from "./+types/inventory.order-detail";
+import { actionError, api } from "~/lib/api";
+import { appContext } from "~/lib/session";
 import { canWrite } from "~/lib/auth-client";
 import { useOrg } from "~/components/org-context";
 import { DataTable } from "~/components/data-table";
@@ -11,7 +12,6 @@ import {
   CardHeader,
   ErrorNote,
   PageHeader,
-  Skeleton,
   StatusBadge,
 } from "~/components/ui";
 import { dateTime, money, number } from "~/lib/format";
@@ -38,51 +38,33 @@ interface SalesOrder {
   lines?: OrderLine[];
 }
 
-export default function OrderDetail() {
-  const { id } = useParams();
+export async function clientLoader({ params }: Route.ClientLoaderArgs) {
+  await appContext();
+
+  const data = await api.get<{ sales_order: SalesOrder }>(
+    `/api/v1/inventory/sales-orders/${params.id}`,
+  );
+  return { order: data.sales_order };
+}
+
+export async function clientAction({ params }: Route.ClientActionArgs) {
+  try {
+    await api.post(`/api/v1/inventory/sales-orders/${params.id}/fulfill`);
+  } catch (err) {
+    return actionError(err);
+  }
+  return null;
+}
+
+export default function OrderDetail({
+  loaderData,
+  actionData,
+}: Route.ComponentProps) {
+  const { order } = loaderData;
   const { role } = useOrg();
   const writable = canWrite("inventory", role);
-
-  const [order, setOrder] = React.useState<SalesOrder | null>(null);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<unknown>(null);
-  const [busy, setBusy] = React.useState(false);
-
-  const load = React.useCallback(async () => {
-    if (!id) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await api.get<{ sales_order: SalesOrder }>(
-        `/api/v1/inventory/sales-orders/${id}`,
-      );
-      setOrder(data.sales_order);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setLoading(false);
-    }
-  }, [id]);
-
-  React.useEffect(() => {
-    void load();
-  }, [load]);
-
-  async function fulfill() {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.post(`/api/v1/inventory/sales-orders/${id}/fulfill`);
-      await load();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  if (loading) return <Skeleton className="h-64 w-full" />;
-  if (!order) return <ErrorNote error={error ?? "Order not found."} />;
+  const navigation = useNavigation();
+  const busy = navigation.state === "submitting";
 
   return (
     <div>
@@ -93,20 +75,20 @@ export default function OrderDetail() {
       <PageHeader
         title={order.order_number}
         description={
-          order.deal_id
-            ? `Raised from deal ${order.deal_id}`
-            : "Created manually"
+          order.deal_id ? `Raised from deal ${order.deal_id}` : "Created manually"
         }
         actions={
           writable && order.status !== "fulfilled" ? (
-            <Button variant="primary" onClick={fulfill} disabled={busy}>
-              {busy ? "Fulfilling…" : "Fulfil order"}
-            </Button>
+            <Form method="post">
+              <Button type="submit" variant="primary" disabled={busy}>
+                {busy ? "Fulfilling…" : "Fulfil order"}
+              </Button>
+            </Form>
           ) : null
         }
       />
 
-      <ErrorNote error={error} />
+      <ErrorNote error={actionData?.error} />
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">

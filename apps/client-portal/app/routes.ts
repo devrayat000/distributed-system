@@ -2,6 +2,8 @@ import { type RouteConfig, index, layout, route } from "@react-router/dev/routes
 
 export default [
   route("login", "routes/login.tsx"),
+  // Action-only: sign-out and organization switching, posted to from the shell.
+  route("session", "routes/session.tsx"),
 
   layout("components/shell-route.tsx", [
     index("routes/overview.tsx"),

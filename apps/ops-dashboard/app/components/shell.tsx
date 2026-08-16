@@ -1,5 +1,5 @@
 import * as React from "react";
-import { NavLink, Outlet, useNavigate } from "react-router";
+import { Form, NavLink, Outlet, useNavigation, useSubmit } from "react-router";
 import {
   BarChart3,
   Boxes,
@@ -14,10 +14,10 @@ import {
   Settings,
   Truck,
 } from "lucide-react";
-import { authClient, useSession } from "~/lib/auth-client";
 import { cn } from "~/lib/utils";
-import { useOrg } from "./org-context";
-import { Button, Select, Skeleton } from "./ui";
+import type { AppContext } from "~/lib/session";
+import { OrgProvider } from "./org-context";
+import { Button, Select } from "./ui";
 
 const NAV: { group: string; items: { to: string; label: string; icon: typeof Home }[] }[] = [
   {
@@ -69,144 +69,127 @@ const NAV: { group: string; items: { to: string; label: string; icon: typeof Hom
   },
 ];
 
-export function Shell() {
-  const navigate = useNavigate();
-  const { data: session, isPending } = useSession();
-  const { organizations, activeOrg, role, ready, switchOrg } = useOrg();
+export function Shell({ context }: { context: AppContext }) {
+  const submit = useSubmit();
+  const navigation = useNavigation();
   const [navOpen, setNavOpen] = React.useState(false);
-
-  // Guard the whole shell rather than each route: nothing under here is
-  // meaningful without a session.
-  React.useEffect(() => {
-    if (!isPending && !session?.user) navigate("/login", { replace: true });
-  }, [isPending, session, navigate]);
-
-  React.useEffect(() => {
-    if (ready && session?.user && organizations.length === 0) {
-      navigate("/onboarding", { replace: true });
-    }
-  }, [ready, session, organizations, navigate]);
-
-  if (isPending || !session?.user) {
-    return (
-      <div className="p-8">
-        <Skeleton className="h-8 w-56" />
-      </div>
-    );
-  }
+  const { user, organizations, activeOrg, role } = context;
 
   return (
-    <div className="flex min-h-screen">
-      <aside
-        className={cn(
-          "fixed inset-y-0 left-0 z-40 w-60 shrink-0 overflow-y-auto border-r border-line bg-surface",
-          "transition-transform lg:static lg:translate-x-0",
-          navOpen ? "translate-x-0" : "-translate-x-full",
-        )}
-      >
-        <div className="border-b border-line px-4 py-3">
-          <p className="text-sm font-semibold">Operations</p>
-          <p className="text-xs text-ink-3">Lead-to-cash ERP &amp; CRM</p>
-        </div>
-
-        <nav className="p-2">
-          {NAV.map((section) => (
-            <div key={section.group} className="mb-3">
-              <p className="px-2 py-1 text-[11px] font-semibold tracking-wide text-ink-3 uppercase">
-                {section.group}
-              </p>
-              {section.items.map(({ to, label, icon: Icon }) => (
-                <NavLink
-                  key={to}
-                  to={to}
-                  end={to === "/"}
-                  onClick={() => setNavOpen(false)}
-                  className={({ isActive }) =>
-                    cn(
-                      "flex items-center gap-2 rounded-md px-2 py-1.5 text-sm",
-                      isActive
-                        ? "bg-accent-soft font-medium text-accent"
-                        : "text-ink-2 hover:bg-surface-2 hover:text-ink",
-                    )
-                  }
-                >
-                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  {label}
-                </NavLink>
-              ))}
-            </div>
-          ))}
-        </nav>
-      </aside>
-
-      {navOpen ? (
+    <OrgProvider value={context}>
+      <div className="flex min-h-screen">
+        {/* Loaders block the navigation, so the only cue that anything is
+            happening has to come from here. */}
         <div
-          className="fixed inset-0 z-30 bg-black/30 lg:hidden"
-          onClick={() => setNavOpen(false)}
           aria-hidden="true"
-        />
-      ) : null}
-
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex flex-wrap items-center gap-3 border-b border-line bg-surface px-4 py-2.5">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="lg:hidden"
-            onClick={() => setNavOpen((v) => !v)}
-            aria-label="Toggle navigation"
-          >
-            ☰
-          </Button>
-
-          {organizations.length > 0 ? (
-            <Select
-              className="h-8 w-auto max-w-56"
-              aria-label="Active organization"
-              value={activeOrg?.id ?? ""}
-              onChange={(e) => void switchOrg(e.target.value)}
-            >
-              {organizations.map((org) => (
-                <option key={org.id} value={org.id}>
-                  {org.name}
-                </option>
-              ))}
-            </Select>
-          ) : null}
-
-          <div className="ml-auto flex items-center gap-3">
-            <div className="hidden text-right sm:block">
-              <p className="text-xs font-medium">{session.user.name || session.user.email}</p>
-              <p className="text-xs text-ink-3">
-                {role ? role.replace(/_/g, " ") : "—"}
-              </p>
-            </div>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={async () => {
-                await authClient.signOut();
-                navigate("/login", { replace: true });
-              }}
-            >
-              Sign out
-            </Button>
-          </div>
-        </header>
-
-        <main className="min-w-0 flex-1 p-4 sm:p-6">
-          {ready ? (
-            <Outlet />
-          ) : (
-            // Rendering children before the gateway token exists would fire a
-            // page of requests that all 401 and retry.
-            <div className="space-y-3">
-              <Skeleton className="h-8 w-48" />
-              <Skeleton className="h-40 w-full" />
-            </div>
+          className={cn(
+            "fixed inset-x-0 top-0 z-50 h-0.5 bg-accent transition-opacity",
+            navigation.state === "idle" ? "opacity-0" : "animate-pulse opacity-100",
           )}
-        </main>
+        />
+
+        <aside
+          className={cn(
+            "fixed inset-y-0 left-0 z-40 w-60 shrink-0 overflow-y-auto border-r border-line bg-surface",
+            "transition-transform lg:static lg:translate-x-0",
+            navOpen ? "translate-x-0" : "-translate-x-full",
+          )}
+        >
+          <div className="border-b border-line px-4 py-3">
+            <p className="text-sm font-semibold">Operations</p>
+            <p className="text-xs text-ink-3">Lead-to-cash ERP &amp; CRM</p>
+          </div>
+
+          <nav className="p-2">
+            {NAV.map((section) => (
+              <div key={section.group} className="mb-3">
+                <p className="px-2 py-1 text-[11px] font-semibold tracking-wide text-ink-3 uppercase">
+                  {section.group}
+                </p>
+                {section.items.map(({ to, label, icon: Icon }) => (
+                  <NavLink
+                    key={to}
+                    to={to}
+                    end={to === "/"}
+                    onClick={() => setNavOpen(false)}
+                    className={({ isActive }) =>
+                      cn(
+                        "flex items-center gap-2 rounded-md px-2 py-1.5 text-sm",
+                        isActive
+                          ? "bg-accent-soft font-medium text-accent"
+                          : "text-ink-2 hover:bg-surface-2 hover:text-ink",
+                      )
+                    }
+                  >
+                    <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    {label}
+                  </NavLink>
+                ))}
+              </div>
+            ))}
+          </nav>
+        </aside>
+
+        {navOpen ? (
+          <div
+            className="fixed inset-0 z-30 bg-black/30 lg:hidden"
+            onClick={() => setNavOpen(false)}
+            aria-hidden="true"
+          />
+        ) : null}
+
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="sticky top-0 z-20 flex flex-wrap items-center gap-3 border-b border-line bg-surface px-4 py-2.5">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="lg:hidden"
+              onClick={() => setNavOpen((v) => !v)}
+              aria-label="Toggle navigation"
+            >
+              ☰
+            </Button>
+
+            {organizations.length > 0 ? (
+              <Form method="post" action="/session">
+                <input type="hidden" name="intent" value="switch-org" />
+                <Select
+                  name="organizationId"
+                  className="h-8 w-auto max-w-56"
+                  aria-label="Active organization"
+                  defaultValue={activeOrg?.id ?? ""}
+                  onChange={(e) => void submit(e.currentTarget.form)}
+                >
+                  {organizations.map((org) => (
+                    <option key={org.id} value={org.id}>
+                      {org.name}
+                    </option>
+                  ))}
+                </Select>
+              </Form>
+            ) : null}
+
+            <div className="ml-auto flex items-center gap-3">
+              <div className="hidden text-right sm:block">
+                <p className="text-xs font-medium">{user?.name || user?.email}</p>
+                <p className="text-xs text-ink-3">
+                  {role ? role.replace(/_/g, " ") : "—"}
+                </p>
+              </div>
+              <Form method="post" action="/session">
+                <input type="hidden" name="intent" value="sign-out" />
+                <Button type="submit" size="sm" variant="outline">
+                  Sign out
+                </Button>
+              </Form>
+            </div>
+          </header>
+
+          <main className="min-w-0 flex-1 p-4 sm:p-6">
+            <Outlet />
+          </main>
+        </div>
       </div>
-    </div>
+    </OrgProvider>
   );
 }

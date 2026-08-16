@@ -1,50 +1,49 @@
 import * as React from "react";
-import { useNavigate } from "react-router";
-import { authClient, useSession } from "~/lib/auth-client";
-import { refreshGatewayToken } from "~/lib/api";
+import { Form, redirect, useNavigation } from "react-router";
+import type { Route } from "./+types/login";
+import { authClient } from "~/lib/auth-client";
+import { appContext, resetAppContext } from "~/lib/session";
 import { Button, Card, ErrorNote, Field, Input } from "~/components/ui";
 
-export default function Login() {
-  const navigate = useNavigate();
-  const { data: session, isPending } = useSession();
+export async function clientLoader() {
+  const context = await appContext();
+  if (context.user) throw redirect("/");
+  return null;
+}
 
-  const [mode, setMode] = React.useState<"signin" | "signup">("signin");
-  const [name, setName] = React.useState("");
-  const [email, setEmail] = React.useState("");
-  const [password, setPassword] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
+export async function clientAction({ request }: Route.ClientActionArgs) {
+  const form = await request.formData();
+  const mode = form.get("mode") === "signup" ? "signup" : "signin";
+  const email = String(form.get("email"));
+  const password = String(form.get("password"));
+  const name = String(form.get("name") ?? "");
 
-  React.useEffect(() => {
-    if (!isPending && session?.user) navigate("/", { replace: true });
-  }, [isPending, session, navigate]);
+  try {
+    const result =
+      mode === "signup"
+        ? await authClient.signUp.email({ email, password, name: name || email })
+        : await authClient.signIn.email({ email, password });
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-
-    try {
-      const result =
-        mode === "signup"
-          ? await authClient.signUp.email({ email, password, name: name || email })
-          : await authClient.signIn.email({ email, password });
-
-      if (result.error) {
-        setError(result.error.message ?? "Could not sign in.");
-        return;
-      }
-
-      // The session cookie alone does not open the gateway; Traefik verifies a
-      // JWT, so mint one before the first API call is made.
-      await refreshGatewayToken();
-      navigate("/", { replace: true });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not sign in.");
-    } finally {
-      setBusy(false);
+    if (result.error) {
+      return { error: result.error.message ?? "Could not sign in." };
     }
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not sign in." };
   }
+
+  // The session cookie alone does not open the gateway; Traefik verifies a
+  // JWT, so mint one before the first API call is made. The shell's loader
+  // sends a brand-new account on to onboarding from here.
+  resetAppContext();
+  await appContext();
+  return redirect("/");
+}
+
+export default function Login({ actionData }: Route.ComponentProps) {
+  const navigation = useNavigation();
+  const [mode, setMode] = React.useState<"signin" | "signup">("signin");
+
+  const busy = navigation.state !== "idle";
 
   return (
     <div className="flex min-h-screen items-center justify-center p-4">
@@ -56,24 +55,20 @@ export default function Login() {
           Operations dashboard · Lead-to-cash ERP &amp; CRM
         </p>
 
-        <form onSubmit={submit} className="space-y-3">
+        <Form method="post" className="space-y-3">
+          <input type="hidden" name="mode" value={mode} />
+
           {mode === "signup" ? (
             <Field label="Name">
-              <Input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                autoComplete="name"
-                placeholder="Ada Lovelace"
-              />
+              <Input name="name" autoComplete="name" placeholder="Ada Lovelace" />
             </Field>
           ) : null}
 
           <Field label="Email">
             <Input
               type="email"
+              name="email"
               required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
               autoComplete="email"
               placeholder="you@company.com"
             />
@@ -85,34 +80,24 @@ export default function Login() {
           >
             <Input
               type="password"
+              name="password"
               required
               minLength={8}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
               autoComplete={mode === "signup" ? "new-password" : "current-password"}
             />
           </Field>
 
-          <ErrorNote error={error} />
+          <ErrorNote error={actionData?.error} />
 
-          <Button
-            type="submit"
-            variant="primary"
-            className="w-full"
-            disabled={busy}
-            onClick={submit}
-          >
+          <Button type="submit" variant="primary" className="w-full" disabled={busy}>
             {busy ? "Please wait…" : mode === "signup" ? "Create account" : "Sign in"}
           </Button>
-        </form>
+        </Form>
 
         <button
           type="button"
           className="mt-4 w-full text-xs text-ink-2 hover:text-ink"
-          onClick={() => {
-            setMode(mode === "signup" ? "signin" : "signup");
-            setError(null);
-          }}
+          onClick={() => setMode(mode === "signup" ? "signin" : "signup")}
         >
           {mode === "signup"
             ? "Already have an account? Sign in"

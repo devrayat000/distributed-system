@@ -1,5 +1,8 @@
 import * as React from "react";
-import { api } from "~/lib/api";
+import { Form, useNavigation, useSubmit } from "react-router";
+import type { Route } from "./+types/finance.ledger";
+import { api, withError } from "~/lib/api";
+import { appContext } from "~/lib/session";
 import { DataTable } from "~/components/data-table";
 import {
   Badge,
@@ -37,41 +40,44 @@ interface LedgerResponse {
   trial_balance: { debit: number; credit: number; balanced: boolean };
 }
 
-export default function Ledger() {
-  const [data, setData] = React.useState<LedgerResponse | null>(null);
-  const [accounts, setAccounts] = React.useState<Account[]>([]);
-  const [accountCode, setAccountCode] = React.useState("");
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<unknown>(null);
+interface LedgerData {
+  ledger: LedgerResponse | null;
+  accounts: Account[];
+  accountCode: string;
+}
 
-  React.useEffect(() => {
-    void (async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const [ledger, coa] = await Promise.all([
-          api.get<LedgerResponse>("/api/v1/finance/ledger", {
-            limit: 200,
-            account_code: accountCode || undefined,
-          }),
-          api.get<{ accounts: Account[] }>("/api/v1/finance/accounts"),
-        ]);
-        setData(ledger);
-        setAccounts(coa.accounts ?? []);
-      } catch (err) {
-        setError(err);
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, [accountCode]);
+export async function clientLoader({ request }: Route.ClientLoaderArgs) {
+  await appContext();
+
+  const accountCode =
+    new URL(request.url).searchParams.get("account_code") ?? "";
+
+  return withError<LedgerData>(
+    { ledger: null, accounts: [], accountCode },
+    async () => {
+      const [ledger, coa] = await Promise.all([
+        api.get<LedgerResponse>("/api/v1/finance/ledger", {
+          limit: 200,
+          account_code: accountCode || undefined,
+        }),
+        api.get<{ accounts: Account[] }>("/api/v1/finance/accounts"),
+      ]);
+      return { ledger, accounts: coa.accounts ?? [], accountCode };
+    },
+  );
+}
+
+export default function Ledger({ loaderData }: Route.ComponentProps) {
+  const { ledger, accounts, accountCode, error } = loaderData;
+  const navigation = useNavigation();
+  const submit = useSubmit();
 
   const accountName = React.useMemo(() => {
     const map = new Map(accounts.map((a) => [a.code, a.name]));
     return (code: string) => map.get(code) ?? code;
   }, [accounts]);
 
-  const trial = data?.trial_balance;
+  const trial = ledger?.trial_balance;
 
   return (
     <div>
@@ -103,24 +109,27 @@ export default function Ledger() {
         <CardHeader
           title="Entries"
           action={
-            <Select
-              className="h-8 w-auto"
-              aria-label="Filter by account"
-              value={accountCode}
-              onChange={(e) => setAccountCode(e.target.value)}
-            >
-              <option value="">All accounts</option>
-              {accounts.map((a) => (
-                <option key={a.code} value={a.code}>
-                  {a.code} · {a.name}
-                </option>
-              ))}
-            </Select>
+            <Form method="get">
+              <Select
+                name="account_code"
+                className="h-8 w-auto"
+                aria-label="Filter by account"
+                defaultValue={accountCode}
+                onChange={(e) => void submit(e.currentTarget.form)}
+              >
+                <option value="">All accounts</option>
+                {accounts.map((a) => (
+                  <option key={a.code} value={a.code}>
+                    {a.code} · {a.name}
+                  </option>
+                ))}
+              </Select>
+            </Form>
           }
         />
         <DataTable
-          loading={loading}
-          rows={data?.ledger_entries ?? []}
+          loading={navigation.state === "loading"}
+          rows={ledger?.ledger_entries ?? []}
           emptyTitle="No entries yet"
           emptyDescription="Issue an invoice or record a payment to post the first entry."
           columns={[

@@ -101,6 +101,44 @@ export const api = {
   delete: <T>(path: string) => request<T>(path, { method: "DELETE" }),
 };
 
+/**
+ * Runs a loader body, turning a failure into an `error` message on an
+ * otherwise-empty result rather than an error page.
+ *
+ * A list that cannot load should still render its page furniture and say why,
+ * which is what the old per-page `catch (err) { setError(err) }` did.
+ */
+export async function withError<T extends object>(
+  empty: T,
+  body: () => Promise<T>,
+): Promise<T & { error: string | null }> {
+  try {
+    return { ...(await body()), error: null };
+  } catch (err) {
+    return { ...empty, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export interface ActionFailure {
+  error: string;
+  /** Per-field issues, when the service returned them. */
+  issues: { path?: (string | number)[]; message: string }[] | null;
+}
+
+/** The mirror of `withError` for clientActions, which return their own errors. */
+export function actionError(err: unknown): ActionFailure {
+  if (err instanceof ApiError && Array.isArray(err.details)) {
+    return {
+      error: err.message,
+      issues: err.details as ActionFailure["issues"],
+    };
+  }
+  return {
+    error: err instanceof Error ? err.message : String(err),
+    issues: null,
+  };
+}
+
 /** Downloads stream through the API, so the tenant check covers the bytes. */
 export async function downloadFile(path: string, filename: string) {
   const res = await fetch(new URL(path, API_ORIGIN), { credentials: "include" });

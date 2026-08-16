@@ -1,5 +1,6 @@
-import * as React from "react";
-import { api } from "~/lib/api";
+import type { Route } from "./+types/orders";
+import { api, withError } from "~/lib/api";
+import { appContext } from "~/lib/session";
 import { DataTable } from "~/components/data-table";
 import {
   Card,
@@ -26,42 +27,30 @@ const STAGE_COPY: Record<string, string> = {
   fulfilled: "Despatched. An invoice has been raised.",
 };
 
-export default function Orders() {
-  const [orders, setOrders] = React.useState<SalesOrder[]>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<unknown>(null);
+export async function clientLoader() {
+  await appContext();
 
-  React.useEffect(() => {
-    void (async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const data = await api.get<{ sales_orders: SalesOrder[] }>(
-          "/api/v1/inventory/sales-orders",
-          { limit: 100 },
-        );
-        setOrders(data.sales_orders ?? []);
-      } catch (err) {
-        setError(err);
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, []);
+  return withError<{ orders: SalesOrder[] }>({ orders: [] }, async () => {
+    const data = await api.get<{ sales_orders: SalesOrder[] }>(
+      "/api/v1/inventory/sales-orders",
+      { limit: 100 },
+    );
+    return { orders: data.sales_orders ?? [] };
+  });
+}
+
+export default function Orders({ loaderData }: Route.ComponentProps) {
+  const { orders, error } = loaderData;
 
   return (
     <div>
-      <PageHeader
-        title="Orders"
-        description="Where each order has got to."
-      />
+      <PageHeader title="Orders" description="Where each order has got to." />
 
       <ErrorNote error={error} />
 
       <Card>
         <CardHeader title="All orders" />
         <DataTable
-          loading={loading}
           rows={orders}
           emptyTitle="No orders yet"
           emptyDescription="An order is raised when a quote is accepted or a deal closes."

@@ -1,6 +1,8 @@
 import * as React from "react";
 import { Link } from "react-router";
+import type { Route } from "./+types/dashboard";
 import { api } from "~/lib/api";
+import { appContext } from "~/lib/session";
 import { BarSeries, ChartWithTable, RankedBars } from "~/components/charts";
 import {
   Card,
@@ -8,11 +10,10 @@ import {
   CardHeader,
   ErrorNote,
   PageHeader,
-  Skeleton,
   Stat,
   StatusBadge,
 } from "~/components/ui";
-import { compactMoney, humanize, money, monthLabel, number } from "~/lib/format";
+import { humanize, money, monthLabel, number } from "~/lib/format";
 
 interface CrmSummary {
   pipeline: { stage: string; count: number; value: number }[];
@@ -43,48 +44,32 @@ interface FinanceSummary {
   ledger_balanced: boolean;
 }
 
-export default function Dashboard() {
-  const [crm, setCrm] = React.useState<CrmSummary | null>(null);
-  const [inventory, setInventory] = React.useState<InventorySummary | null>(null);
-  const [finance, setFinance] = React.useState<FinanceSummary | null>(null);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<unknown>(null);
+export async function clientLoader() {
+  await appContext();
 
-  React.useEffect(() => {
-    void (async () => {
-      setLoading(true);
-      // One slow service should not blank the whole dashboard, so each panel
-      // settles independently.
-      const [crmRes, invRes, finRes] = await Promise.allSettled([
-        api.get<CrmSummary>("/api/v1/crm/summary"),
-        api.get<InventorySummary>("/api/v1/inventory/summary"),
-        api.get<FinanceSummary>("/api/v1/finance/summary"),
-      ]);
+  // One slow service should not blank the whole dashboard, so each panel
+  // settles independently.
+  const [crmRes, invRes, finRes] = await Promise.allSettled([
+    api.get<CrmSummary>("/api/v1/crm/summary"),
+    api.get<InventorySummary>("/api/v1/inventory/summary"),
+    api.get<FinanceSummary>("/api/v1/finance/summary"),
+  ]);
 
-      if (crmRes.status === "fulfilled") setCrm(crmRes.value);
-      if (invRes.status === "fulfilled") setInventory(invRes.value);
-      if (finRes.status === "fulfilled") setFinance(finRes.value);
+  const settled = [crmRes, invRes, finRes];
+  const allFailed = settled.every((r) => r.status === "rejected");
 
-      const failed = [crmRes, invRes, finRes].filter((r) => r.status === "rejected");
-      if (failed.length === 3) setError((failed[0] as PromiseRejectedResult).reason);
+  return {
+    crm: crmRes.status === "fulfilled" ? crmRes.value : null,
+    inventory: invRes.status === "fulfilled" ? invRes.value : null,
+    finance: finRes.status === "fulfilled" ? finRes.value : null,
+    error: allFailed
+      ? String((crmRes as PromiseRejectedResult).reason?.message ?? "Nothing could be loaded.")
+      : null,
+  };
+}
 
-      setLoading(false);
-    })();
-  }, []);
-
-  if (loading) {
-    return (
-      <div className="space-y-4">
-        <Skeleton className="h-8 w-48" />
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-24" />
-          ))}
-        </div>
-        <Skeleton className="h-72" />
-      </div>
-    );
-  }
+export default function Dashboard({ loaderData }: Route.ComponentProps) {
+  const { crm, inventory, finance, error } = loaderData;
 
   const revenue = (crm?.revenueByMonth ?? []).map((r) => ({
     month: monthLabel(r.month),

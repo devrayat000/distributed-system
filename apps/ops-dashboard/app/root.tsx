@@ -8,7 +8,6 @@ import {
   useRouteError,
 } from "react-router";
 import "./app.css";
-import { OrgProvider } from "~/components/org-context";
 
 export function Layout({ children }: { children: React.ReactNode }) {
   return (
@@ -30,11 +29,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 }
 
 export default function Root() {
-  return (
-    <OrgProvider>
-      <Outlet />
-    </OrgProvider>
-  );
+  return <Outlet />;
 }
 
 export function HydrateFallback() {

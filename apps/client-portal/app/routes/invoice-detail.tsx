@@ -1,16 +1,18 @@
 import * as React from "react";
-import { Link, useParams } from "react-router";
-import { api, downloadFile } from "~/lib/api";
+import { Form, Link, redirect, useNavigate, useNavigation } from "react-router";
+import type { Route } from "./+types/invoice-detail";
+import { actionError, api, downloadFile } from "~/lib/api";
+import { appContext } from "~/lib/session";
 import { DataTable } from "~/components/data-table";
 import {
   Button,
+  buttonClass,
   Card,
   CardBody,
   CardHeader,
   ErrorNote,
   Modal,
   PageHeader,
-  Skeleton,
   StatusBadge,
 } from "~/components/ui";
 import { date, money } from "~/lib/format";
@@ -44,41 +46,48 @@ interface RenderedDoc {
   status: string;
 }
 
-export default function InvoiceDetail() {
-  const { id } = useParams();
+export async function clientLoader({ params, request }: Route.ClientLoaderArgs) {
+  await appContext();
 
-  const [invoice, setInvoice] = React.useState<Invoice | null>(null);
-  const [doc, setDoc] = React.useState<RenderedDoc | null>(null);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<unknown>(null);
-  const [paying, setPaying] = React.useState(false);
+  // Unlike a list, this page is nothing without its invoice, so a failure here
+  // belongs on the error boundary rather than in a note above an empty page.
+  const data = await api.get<{ invoice: Invoice }>(
+    `/api/v1/finance/invoices/${params.id}`,
+  );
 
-  const load = React.useCallback(async () => {
-    if (!id) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await api.get<{ invoice: Invoice }>(`/api/v1/finance/invoices/${id}`);
-      setInvoice(data.invoice);
+  // The PDF comes from a background job, so it may not exist yet.
+  const docs = await api
+    .get<{ documents: RenderedDoc[] }>("/api/v1/documents", {
+      entity_id: params.id,
+    })
+    .catch(() => ({ documents: [] as RenderedDoc[] }));
 
-      // The PDF comes from a background job, so it may not exist yet.
-      const docs = await api
-        .get<{ documents: RenderedDoc[] }>("/api/v1/documents", { entity_id: id })
-        .catch(() => ({ documents: [] }));
-      setDoc(docs.documents?.find((d) => d.status === "completed") ?? null);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setLoading(false);
-    }
-  }, [id]);
+  return {
+    invoice: data.invoice,
+    doc: docs.documents?.find((d) => d.status === "completed") ?? null,
+    paying: new URL(request.url).searchParams.has("pay"),
+  };
+}
 
-  React.useEffect(() => {
-    void load();
-  }, [load]);
+export async function clientAction({ params }: Route.ClientActionArgs) {
+  try {
+    // No amount means settle in full; the service works out the balance so
+    // the client cannot pay a stale figure.
+    await api.post(`/api/v1/finance/invoices/${params.id}/pay`, {
+      payment_method: "card",
+    });
+  } catch (err) {
+    return actionError(err);
+  }
 
-  if (loading) return <Skeleton className="h-64 w-full" />;
-  if (!invoice) return <ErrorNote error={error ?? "Invoice not found."} />;
+  return redirect(`/invoices/${params.id}`);
+}
+
+export default function InvoiceDetail({
+  loaderData,
+  actionData,
+}: Route.ComponentProps) {
+  const { invoice, doc, paying } = loaderData;
 
   return (
     <div>
@@ -105,15 +114,16 @@ export default function InvoiceDetail() {
               </Button>
             ) : null}
             {invoice.amount_due > 0 && invoice.status !== "draft" ? (
-              <Button variant="primary" onClick={() => setPaying(true)}>
+              <Link
+                to={`/invoices/${invoice.id}?pay=1`}
+                className={buttonClass({ variant: "primary" })}
+              >
                 Pay {money(invoice.amount_due, invoice.currency)}
-              </Button>
+              </Link>
             ) : null}
           </>
         }
       />
-
-      <ErrorNote error={error} />
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
@@ -122,8 +132,17 @@ export default function InvoiceDetail() {
             rows={invoice.lines ?? []}
             emptyTitle="No lines"
             columns={[
-              { key: "description", header: "Description", render: (r) => r.description },
-              { key: "qty", header: "Qty", align: "right", render: (r) => Number(r.quantity) },
+              {
+                key: "description",
+                header: "Description",
+                render: (r) => r.description,
+              },
+              {
+                key: "qty",
+                header: "Qty",
+                align: "right",
+                render: (r) => Number(r.quantity),
+              },
               {
                 key: "unit",
                 header: "Unit",
@@ -175,15 +194,9 @@ export default function InvoiceDetail() {
         </Card>
       </div>
 
-      <PayModal
-        open={paying}
-        invoice={invoice}
-        onClose={() => setPaying(false)}
-        onDone={() => {
-          setPaying(false);
-          void load();
-        }}
-      />
+      {paying ? (
+        <PayModal invoice={invoice} error={actionData?.error ?? null} />
+      ) : null}
     </div>
   );
 }
@@ -198,54 +211,33 @@ function Row({ label, value }: { label: string; value: React.ReactNode }) {
 }
 
 function PayModal({
-  open,
   invoice,
-  onClose,
-  onDone,
+  error,
 }: {
-  open: boolean;
   invoice: Invoice;
-  onClose: () => void;
-  onDone: () => void;
+  error: string | null;
 }) {
-  const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState<unknown>(null);
-
-  React.useEffect(() => {
-    if (open) setError(null);
-  }, [open]);
-
-  async function pay() {
-    setBusy(true);
-    setError(null);
-    try {
-      // No amount means settle in full; the service works out the balance so
-      // the client cannot pay a stale figure.
-      await api.post(`/api/v1/finance/invoices/${invoice.id}/pay`, {
-        payment_method: "card",
-      });
-      onDone();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
+  const navigate = useNavigate();
+  const navigation = useNavigation();
+  const busy = navigation.state === "submitting";
+  const close = `/invoices/${invoice.id}`;
 
   return (
     <Modal
-      open={open}
-      onClose={onClose}
+      open
+      onClose={() => void navigate(close)}
       title={`Pay ${invoice.invoice_number}`}
       footer={
-        <>
-          <Button variant="outline" onClick={onClose} disabled={busy}>
+        <Form method="post" className="flex gap-2">
+          <Link to={close} className={buttonClass({ variant: "outline" })}>
             Cancel
+          </Link>
+          <Button type="submit" variant="primary" disabled={busy}>
+            {busy
+              ? "Processing…"
+              : `Pay ${money(invoice.amount_due, invoice.currency)}`}
           </Button>
-          <Button variant="primary" onClick={pay} disabled={busy}>
-            {busy ? "Processing…" : `Pay ${money(invoice.amount_due, invoice.currency)}`}
-          </Button>
-        </>
+        </Form>
       }
     >
       <p className="text-sm text-ink-2">

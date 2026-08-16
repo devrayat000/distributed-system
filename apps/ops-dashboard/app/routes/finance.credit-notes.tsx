@@ -1,4 +1,6 @@
-import { ResourcePage } from "~/components/resource-page";
+import type { Route } from "./+types/finance.credit-notes";
+import { createResource, loadResourceList } from "~/lib/resource";
+import { ResourcePage, type FormField } from "~/components/resource-page";
 import { date, money } from "~/lib/format";
 
 interface CreditNote {
@@ -10,14 +12,35 @@ interface CreditNote {
   created_at: string;
 }
 
-export default function CreditNotes() {
+const ENDPOINT = "/api/v1/finance/credit-notes";
+
+const CREATE_FIELDS: FormField[] = [
+  { name: "invoice_id", label: "Invoice ID" },
+  { name: "amount", label: "Amount", type: "number", required: true },
+  { name: "reason", label: "Reason", type: "textarea" },
+];
+
+export async function clientLoader({ request }: Route.ClientLoaderArgs) {
+  return loadResourceList<CreditNote>(request, {
+    endpoint: ENDPOINT,
+    listKey: "credit_notes",
+  });
+}
+
+export async function clientAction({ request }: Route.ClientActionArgs) {
+  return createResource(request, { endpoint: ENDPOINT, fields: CREATE_FIELDS });
+}
+
+export default function CreditNotes({ loaderData, actionData }: Route.ComponentProps) {
   return (
     <ResourcePage<CreditNote>
       title="Credit notes"
       description="Reduces a receivable, posting the mirror of the original invoice entry."
-      endpoint="/api/v1/finance/credit-notes"
-      listKey="credit_notes"
       domain="finance"
+      rows={loaderData.rows}
+      total={loaderData.total}
+      error={loaderData.error}
+      actionData={actionData}
       searchable={false}
       columns={[
         {
@@ -41,11 +64,7 @@ export default function CreditNotes() {
           render: (r) => date(r.created_at),
         },
       ]}
-      createFields={[
-        { name: "invoice_id", label: "Invoice ID" },
-        { name: "amount", label: "Amount", type: "number", required: true },
-        { name: "reason", label: "Reason", type: "textarea" },
-      ]}
+      createFields={CREATE_FIELDS}
     />
   );
 }

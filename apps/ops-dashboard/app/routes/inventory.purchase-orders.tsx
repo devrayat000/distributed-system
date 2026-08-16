@@ -1,11 +1,15 @@
-import * as React from "react";
-import { api } from "~/lib/api";
+import { Link, useFetcher, useLocation, useSearchParams } from "react-router";
+import type { Route } from "./+types/inventory.purchase-orders";
+import { actionError, api, withError } from "~/lib/api";
+import { appContext } from "~/lib/session";
 import { canWrite } from "~/lib/auth-client";
+import { createResource, withoutParam, withParam } from "~/lib/resource";
 import { useOrg } from "~/components/org-context";
 import { DataTable } from "~/components/data-table";
-import { CreateModal } from "~/components/resource-page";
+import { CreateModal, type FormField } from "~/components/resource-page";
 import {
   Button,
+  buttonClass,
   Card,
   ErrorNote,
   PageHeader,
@@ -25,44 +29,58 @@ interface PurchaseOrder {
   created_at: string;
 }
 
-export default function PurchaseOrders() {
+const ENDPOINT = "/api/v1/inventory/purchase-orders";
+
+const CREATE_FIELDS: FormField[] = [
+  { name: "supplier_id", label: "Supplier ID", required: true },
+  {
+    name: "warehouse_id",
+    label: "Destination warehouse ID",
+    required: true,
+    hint: "Receiving books the lines into this warehouse.",
+  },
+  { name: "expected_at", label: "Expected date", type: "date" },
+];
+
+export async function clientLoader() {
+  await appContext();
+
+  return withError<{ rows: PurchaseOrder[] }>({ rows: [] }, async () => {
+    const data = await api.get<{ purchase_orders: PurchaseOrder[] }>(ENDPOINT, {
+      limit: 100,
+    });
+    return { rows: data.purchase_orders ?? [] };
+  });
+}
+
+export async function clientAction({ request }: Route.ClientActionArgs) {
+  const form = await request.clone().formData();
+
+  if (form.get("intent") === "receive") {
+    try {
+      await api.post(`${ENDPOINT}/${String(form.get("id"))}/receive`);
+    } catch (err) {
+      return actionError(err);
+    }
+    return null;
+  }
+
+  return createResource(request, { endpoint: ENDPOINT, fields: CREATE_FIELDS });
+}
+
+export default function PurchaseOrders({
+  loaderData,
+  actionData,
+}: Route.ComponentProps) {
+  const { rows, error } = loaderData;
   const { role } = useOrg();
   const writable = canWrite("inventory", role);
 
-  const [rows, setRows] = React.useState<PurchaseOrder[]>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<unknown>(null);
-  const [creating, setCreating] = React.useState(false);
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const fetcher = useFetcher();
 
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await api.get<{ purchase_orders: PurchaseOrder[] }>(
-        "/api/v1/inventory/purchase-orders",
-        { limit: 100 },
-      );
-      setRows(data.purchase_orders ?? []);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  React.useEffect(() => {
-    void load();
-  }, [load]);
-
-  async function receive(po: PurchaseOrder) {
-    setError(null);
-    try {
-      await api.post(`/api/v1/inventory/purchase-orders/${po.id}/receive`);
-      await load();
-    } catch (err) {
-      setError(err);
-    }
-  }
+  const creating = searchParams.has("new");
 
   return (
     <div>
@@ -71,18 +89,20 @@ export default function PurchaseOrders() {
         description="Incoming goods. Receiving one books its lines into the destination warehouse and writes the movement ledger."
         actions={
           writable ? (
-            <Button variant="primary" onClick={() => setCreating(true)}>
+            <Link
+              to={`${location.pathname}?${withParam(searchParams, "new", "1")}`}
+              className={buttonClass({ variant: "primary" })}
+            >
               New purchase order
-            </Button>
+            </Link>
           ) : null
         }
       />
 
-      <ErrorNote error={error} />
+      <ErrorNote error={error ?? fetcher.data?.error} />
 
       <Card className="mt-3">
         <DataTable
-          loading={loading}
           rows={rows}
           emptyTitle="No purchase orders"
           emptyDescription="Raise one against a supplier to bring stock in."
@@ -113,7 +133,17 @@ export default function PurchaseOrders() {
               align: "right",
               render: (r) =>
                 writable && r.status !== "received" ? (
-                  <Button size="sm" variant="outline" onClick={() => void receive(r)}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={fetcher.state !== "idle"}
+                    onClick={() =>
+                      void fetcher.submit(
+                        { intent: "receive", id: r.id },
+                        { method: "post" },
+                      )
+                    }
+                  >
                     Receive
                   </Button>
                 ) : r.received_at ? (
@@ -124,26 +154,14 @@ export default function PurchaseOrders() {
         />
       </Card>
 
-      <CreateModal
-        open={creating}
-        onClose={() => setCreating(false)}
-        title="New purchase order"
-        endpoint="/api/v1/inventory/purchase-orders"
-        onCreated={() => {
-          setCreating(false);
-          void load();
-        }}
-        fields={[
-          { name: "supplier_id", label: "Supplier ID", required: true },
-          {
-            name: "warehouse_id",
-            label: "Destination warehouse ID",
-            required: true,
-            hint: "Receiving books the lines into this warehouse.",
-          },
-          { name: "expected_at", label: "Expected date", type: "date" },
-        ]}
-      />
+      {creating ? (
+        <CreateModal
+          title="New purchase order"
+          fields={CREATE_FIELDS}
+          actionData={actionData}
+          closeTo={`${location.pathname}?${withoutParam(searchParams, "new")}`}
+        />
+      ) : null}
     </div>
   );
 }

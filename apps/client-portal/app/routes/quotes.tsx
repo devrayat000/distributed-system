@@ -1,8 +1,11 @@
-import * as React from "react";
-import { api } from "~/lib/api";
+import { Form, Link, redirect, useNavigate, useNavigation } from "react-router";
+import type { Route } from "./+types/quotes";
+import { actionError, api, withError } from "~/lib/api";
+import { appContext } from "~/lib/session";
 import { DataTable } from "~/components/data-table";
 import {
   Button,
+  buttonClass,
   Card,
   CardHeader,
   ErrorNote,
@@ -31,30 +34,62 @@ interface Line {
   lineTotal: string;
 }
 
-export default function Quotes() {
-  const [quotes, setQuotes] = React.useState<Quote[]>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<unknown>(null);
-  const [reviewing, setReviewing] = React.useState<Quote | null>(null);
+interface QuotesData {
+  quotes: Quote[];
+  /** The quote being reviewed, and its lines, when ?review= is set. */
+  reviewing: Quote | null;
+  lines: Line[];
+}
 
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
+export async function clientLoader({ request }: Route.ClientLoaderArgs) {
+  await appContext();
+
+  const reviewId = new URL(request.url).searchParams.get("review");
+
+  return withError<QuotesData>(
+    { quotes: [], reviewing: null, lines: [] },
+    async () => {
       const data = await api.get<{ quotes: Quote[] }>("/api/v1/crm/quotes", {
         limit: 100,
       });
-      setQuotes(data.quotes ?? []);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+      const quotes = data.quotes ?? [];
 
-  React.useEffect(() => {
-    void load();
-  }, [load]);
+      const reviewing = reviewId
+        ? (quotes.find((q) => q.id === reviewId) ?? null)
+        : null;
+
+      // Lines are only needed while the review modal is open, so they are
+      // fetched alongside the list rather than on a second round trip.
+      const lines = reviewing
+        ? ((
+            await api.get<{ lines: Line[] }>(
+              `/api/v1/crm/quotes/${reviewing.id}/lines`,
+            )
+          ).lines ?? [])
+        : [];
+
+      return { quotes, reviewing, lines };
+    },
+  );
+}
+
+export async function clientAction({ request }: Route.ClientActionArgs) {
+  const form = await request.formData();
+  const id = String(form.get("id"));
+  const status = form.get("status") === "accepted" ? "accepted" : "rejected";
+
+  try {
+    await api.patch(`/api/v1/crm/quotes/${id}/status`, { status });
+  } catch (err) {
+    return actionError(err);
+  }
+
+  // Dropping ?review= closes the modal and revalidates the list in one go.
+  return redirect("/quotes");
+}
+
+export default function Quotes({ loaderData, actionData }: Route.ComponentProps) {
+  const { quotes, reviewing, lines, error } = loaderData;
 
   return (
     <div>
@@ -68,7 +103,6 @@ export default function Quotes() {
       <Card>
         <CardHeader title="All quotes" />
         <DataTable
-          loading={loading}
           rows={quotes}
           emptyTitle="No quotes yet"
           emptyDescription="A quote appears here once it has been sent to you."
@@ -78,7 +112,11 @@ export default function Quotes() {
               header: "Quote",
               render: (r) => <span className="font-medium">{r.quoteNumber}</span>,
             },
-            { key: "status", header: "Status", render: (r) => <StatusBadge status={r.status} /> },
+            {
+              key: "status",
+              header: "Status",
+              render: (r) => <StatusBadge status={r.status} />,
+            },
             {
               key: "total",
               header: "Total",
@@ -97,78 +135,61 @@ export default function Quotes() {
               align: "right",
               render: (r) =>
                 r.status === "sent" ? (
-                  <Button size="sm" variant="primary" onClick={() => setReviewing(r)}>
+                  <Link
+                    to={`/quotes?review=${r.id}`}
+                    className={buttonClass({ size: "sm", variant: "primary" })}
+                  >
                     Review
-                  </Button>
+                  </Link>
                 ) : null,
             },
           ]}
         />
       </Card>
 
-      <ReviewModal
-        quote={reviewing}
-        onClose={() => setReviewing(null)}
-        onDone={() => {
-          setReviewing(null);
-          void load();
-        }}
-      />
+      {reviewing ? (
+        <ReviewModal
+          quote={reviewing}
+          lines={lines}
+          error={actionData?.error ?? null}
+        />
+      ) : null}
     </div>
   );
 }
 
 function ReviewModal({
   quote,
-  onClose,
-  onDone,
+  lines,
+  error,
 }: {
-  quote: Quote | null;
-  onClose: () => void;
-  onDone: () => void;
+  quote: Quote;
+  lines: Line[];
+  error: string | null;
 }) {
-  const [lines, setLines] = React.useState<Line[]>([]);
-  const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState<unknown>(null);
-
-  React.useEffect(() => {
-    if (!quote) return;
-    setError(null);
-    void api
-      .get<{ lines: Line[] }>(`/api/v1/crm/quotes/${quote.id}/lines`)
-      .then((d) => setLines(d.lines ?? []))
-      .catch(setError);
-  }, [quote]);
-
-  if (!quote) return null;
-
-  async function decide(status: "accepted" | "rejected") {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.patch(`/api/v1/crm/quotes/${quote!.id}/status`, { status });
-      onDone();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
+  const navigate = useNavigate();
+  const navigation = useNavigation();
+  const busy = navigation.state === "submitting";
 
   return (
     <Modal
       open
-      onClose={onClose}
+      // Escape and the backdrop close the modal by dropping ?review=.
+      onClose={() => void navigate("/quotes")}
       title={`Quote ${quote.quoteNumber}`}
       footer={
-        <>
-          <Button variant="outline" onClick={() => void decide("rejected")} disabled={busy}>
+        <Form method="post" className="flex gap-2">
+          <input type="hidden" name="id" value={quote.id} />
+          <Link to="/quotes" className={buttonClass({ variant: "ghost" })}>
+            Cancel
+          </Link>
+          <Button type="submit" name="status" value="rejected" variant="outline" disabled={busy}>
             Decline
           </Button>
-          <Button variant="primary" onClick={() => void decide("accepted")} disabled={busy}>
+          <Button type="submit" name="status" value="accepted" variant="primary" disabled={busy}>
             {busy ? "Working…" : "Accept quote"}
           </Button>
-        </>
+        </Form>
       }
     >
       <table className="w-full text-sm">

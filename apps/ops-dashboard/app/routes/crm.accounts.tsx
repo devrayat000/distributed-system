@@ -1,5 +1,7 @@
 import { useNavigate } from "react-router";
-import { ResourcePage } from "~/components/resource-page";
+import type { Route } from "./+types/crm.accounts";
+import { createResource, loadResourceList } from "~/lib/resource";
+import { ResourcePage, type FormField } from "~/components/resource-page";
 import { StatusBadge } from "~/components/ui";
 import { date, money } from "~/lib/format";
 
@@ -14,16 +16,54 @@ interface Account {
   createdAt: string;
 }
 
-export default function Accounts() {
+const ENDPOINT = "/api/v1/crm/accounts";
+
+const CREATE_FIELDS: FormField[] = [
+  { name: "name", label: "Company name", required: true, placeholder: "Acme Industrial" },
+  { name: "industry", label: "Industry", placeholder: "Manufacturing" },
+  { name: "email", label: "Email", type: "email" },
+  { name: "phone", label: "Phone" },
+  { name: "website", label: "Website", placeholder: "https://acme.example" },
+  {
+    name: "status",
+    label: "Status",
+    type: "select",
+    defaultValue: "prospect",
+    options: [
+      { value: "prospect", label: "Prospect" },
+      { value: "active", label: "Active" },
+      { value: "churned", label: "Churned" },
+    ],
+  },
+  { name: "annualRevenue", label: "Annual revenue", type: "number" },
+  { name: "employeeCount", label: "Employees", type: "number" },
+  { name: "billingAddress", label: "Billing address", type: "textarea" },
+];
+
+export async function clientLoader({ request }: Route.ClientLoaderArgs) {
+  return loadResourceList<Account>(request, {
+    endpoint: ENDPOINT,
+    listKey: "accounts",
+    defaultSort: "created_at",
+  });
+}
+
+export async function clientAction({ request }: Route.ClientActionArgs) {
+  return createResource(request, { endpoint: ENDPOINT, fields: CREATE_FIELDS });
+}
+
+export default function Accounts({ loaderData, actionData }: Route.ComponentProps) {
   const navigate = useNavigate();
 
   return (
     <ResourcePage<Account>
       title="Accounts"
       description="The companies you sell to."
-      endpoint="/api/v1/crm/accounts"
-      listKey="accounts"
       domain="crm"
+      rows={loaderData.rows}
+      total={loaderData.total}
+      error={loaderData.error}
+      actionData={actionData}
       defaultSort="created_at"
       filters={[
         {
@@ -44,28 +84,8 @@ export default function Accounts() {
         { key: "revenue", header: "Annual revenue", align: "right", render: (r) => (r.annualRevenue ? money(r.annualRevenue) : "—") },
         { key: "created", header: "Created", sortKey: "created_at", align: "right", render: (r) => date(r.createdAt) },
       ]}
-      createFields={[
-        { name: "name", label: "Company name", required: true, placeholder: "Acme Industrial" },
-        { name: "industry", label: "Industry", placeholder: "Manufacturing" },
-        { name: "email", label: "Email", type: "email" },
-        { name: "phone", label: "Phone" },
-        { name: "website", label: "Website", placeholder: "https://acme.example" },
-        {
-          name: "status",
-          label: "Status",
-          type: "select",
-          defaultValue: "prospect",
-          options: [
-            { value: "prospect", label: "Prospect" },
-            { value: "active", label: "Active" },
-            { value: "churned", label: "Churned" },
-          ],
-        },
-        { name: "annualRevenue", label: "Annual revenue", type: "number" },
-        { name: "employeeCount", label: "Employees", type: "number" },
-        { name: "billingAddress", label: "Billing address", type: "textarea" },
-      ]}
-      onRowClick={(row) => navigate(`/crm/contacts?account_id=${row.id}`)}
+      createFields={CREATE_FIELDS}
+      onRowClick={(row) => void navigate(`/crm/contacts?account_id=${row.id}`)}
     />
   );
 }

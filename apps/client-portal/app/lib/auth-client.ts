@@ -14,16 +14,9 @@ export const authClient = createAuthClient({
   },
 });
 
-const { useSession: useBetterAuthSession, signIn, signUp, signOut, organization } = authClient;
-
-export function useSession() {
-  if (typeof window === "undefined" || typeof window.document === "undefined") {
-    return { data: null, isPending: true, error: null };
-  }
-  return useBetterAuthSession();
-}
-
-export { signIn, signUp, signOut, organization };
+// Deliberately no `useSession` hook: the session is resolved once by
+// `~/lib/session` and handed to components through the shell route's loader.
+// A second, reactive copy of it would give two answers to the same question.
 
 export type OrgRole =
   | "admin"

@@ -74,6 +74,29 @@ const BUTTON_SIZES = {
   md: "h-9 px-3.5 text-sm",
 } as const;
 
+/**
+ * Button styling on its own, for the cases where the control has to be a
+ * `<Link>`: a button nested inside an anchor is invalid HTML, so anything that
+ * navigates is an anchor wearing these classes rather than a wrapped Button.
+ */
+export function buttonClass({
+  variant = "secondary",
+  size = "md",
+  className,
+}: {
+  variant?: keyof typeof BUTTON_VARIANTS;
+  size?: keyof typeof BUTTON_SIZES;
+  className?: string;
+} = {}) {
+  return cn(
+    "inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition",
+    "disabled:pointer-events-none disabled:opacity-50",
+    BUTTON_VARIANTS[variant],
+    BUTTON_SIZES[size],
+    className,
+  );
+}
+
 export function Button({
   variant = "secondary",
   size = "md",
@@ -83,16 +106,11 @@ export function Button({
   variant?: keyof typeof BUTTON_VARIANTS;
   size?: keyof typeof BUTTON_SIZES;
 }) {
+  // `type` is spread last on purpose: a submit button passes type="submit".
   return (
     <button
       type="button"
-      className={cn(
-        "inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition",
-        "disabled:pointer-events-none disabled:opacity-50",
-        BUTTON_VARIANTS[variant],
-        BUTTON_SIZES[size],
-        className,
-      )}
+      className={buttonClass({ variant, size, className })}
       {...props}
     />
   );

@@ -1,5 +1,12 @@
-import * as React from "react";
-import { api, downloadFile } from "~/lib/api";
+import {
+  Form,
+  useNavigation,
+  useRevalidator,
+  useSubmit,
+} from "react-router";
+import type { Route } from "./+types/documents";
+import { api, downloadFile, withError } from "~/lib/api";
+import { appContext } from "~/lib/session";
 import { DataTable } from "~/components/data-table";
 import {
   Button,
@@ -23,31 +30,28 @@ interface RenderedDoc {
   created_at: string;
 }
 
-export default function Documents() {
-  const [documents, setDocuments] = React.useState<RenderedDoc[]>([]);
-  const [type, setType] = React.useState("");
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<unknown>(null);
+export async function clientLoader({ request }: Route.ClientLoaderArgs) {
+  await appContext();
 
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
+  const type = new URL(request.url).searchParams.get("document_type") ?? "";
+
+  return withError<{ documents: RenderedDoc[]; type: string }>(
+    { documents: [], type },
+    async () => {
       const data = await api.get<{ documents: RenderedDoc[] }>("/api/v1/documents", {
         limit: 200,
         document_type: type || undefined,
       });
-      setDocuments(data.documents ?? []);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setLoading(false);
-    }
-  }, [type]);
+      return { documents: data.documents ?? [], type };
+    },
+  );
+}
 
-  React.useEffect(() => {
-    void load();
-  }, [load]);
+export default function Documents({ loaderData }: Route.ComponentProps) {
+  const { documents, type, error } = loaderData;
+  const navigation = useNavigation();
+  const revalidator = useRevalidator();
+  const submit = useSubmit();
 
   return (
     <div>
@@ -55,7 +59,7 @@ export default function Documents() {
         title="Documents"
         description="Every PDF this system has rendered, held in object storage. Downloads stream back through the API, so the tenant check covers the bytes and not just the listing."
         actions={
-          <Button variant="outline" onClick={() => void load()}>
+          <Button variant="outline" onClick={() => void revalidator.revalidate()}>
             Refresh
           </Button>
         }
@@ -67,21 +71,24 @@ export default function Documents() {
         <CardHeader
           title="Rendered documents"
           action={
-            <Select
-              className="h-8 w-auto"
-              aria-label="Filter by type"
-              value={type}
-              onChange={(e) => setType(e.target.value)}
-            >
-              <option value="">All types</option>
-              <option value="invoice">Invoices</option>
-              <option value="quote">Quotes</option>
-              <option value="sales_order">Sales orders</option>
-            </Select>
+            <Form method="get">
+              <Select
+                name="document_type"
+                className="h-8 w-auto"
+                aria-label="Filter by type"
+                defaultValue={type}
+                onChange={(e) => void submit(e.currentTarget.form)}
+              >
+                <option value="">All types</option>
+                <option value="invoice">Invoices</option>
+                <option value="quote">Quotes</option>
+                <option value="sales_order">Sales orders</option>
+              </Select>
+            </Form>
           }
         />
         <DataTable
-          loading={loading}
+          loading={navigation.state === "loading"}
           rows={documents}
           emptyTitle="No documents yet"
           emptyDescription="Send a quote or issue an invoice; the PDF is rendered by a background job."

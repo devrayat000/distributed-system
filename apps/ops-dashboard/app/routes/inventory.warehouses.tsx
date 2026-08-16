@@ -1,4 +1,6 @@
-import { ResourcePage } from "~/components/resource-page";
+import type { Route } from "./+types/inventory.warehouses";
+import { createResource, loadResourceList } from "~/lib/resource";
+import { ResourcePage, type FormField } from "~/components/resource-page";
 import { Badge } from "~/components/ui";
 import { date } from "~/lib/format";
 
@@ -11,14 +13,35 @@ interface Warehouse {
   created_at: string;
 }
 
-export default function Warehouses() {
+const ENDPOINT = "/api/v1/inventory/warehouses";
+
+const CREATE_FIELDS: FormField[] = [
+  { name: "code", label: "Code", required: true, placeholder: "MAIN" },
+  { name: "name", label: "Name", required: true, placeholder: "Main warehouse" },
+  { name: "address", label: "Address", type: "textarea" },
+];
+
+export async function clientLoader({ request }: Route.ClientLoaderArgs) {
+  return loadResourceList<Warehouse>(request, {
+    endpoint: ENDPOINT,
+    listKey: "warehouses",
+  });
+}
+
+export async function clientAction({ request }: Route.ClientActionArgs) {
+  return createResource(request, { endpoint: ENDPOINT, fields: CREATE_FIELDS });
+}
+
+export default function Warehouses({ loaderData, actionData }: Route.ComponentProps) {
   return (
     <ResourcePage<Warehouse>
       title="Warehouses"
       description="Stock locations. An order raised by an event lands in the default warehouse."
-      endpoint="/api/v1/inventory/warehouses"
-      listKey="warehouses"
       domain="inventory"
+      rows={loaderData.rows}
+      total={loaderData.total}
+      error={loaderData.error}
+      actionData={actionData}
       searchable={false}
       columns={[
         {
@@ -48,11 +71,7 @@ export default function Warehouses() {
           render: (r) => date(r.created_at),
         },
       ]}
-      createFields={[
-        { name: "code", label: "Code", required: true, placeholder: "MAIN" },
-        { name: "name", label: "Name", required: true, placeholder: "Main warehouse" },
-        { name: "address", label: "Address", type: "textarea" },
-      ]}
+      createFields={CREATE_FIELDS}
     />
   );
 }

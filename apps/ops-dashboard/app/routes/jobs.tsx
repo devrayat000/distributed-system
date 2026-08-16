@@ -1,5 +1,8 @@
 import * as React from "react";
-import { api } from "~/lib/api";
+import { useFetcher, useRevalidator } from "react-router";
+import type { Route } from "./+types/jobs";
+import { actionError, api, withError, type ActionFailure } from "~/lib/api";
+import { appContext } from "~/lib/session";
 import { DataTable } from "~/components/data-table";
 import {
   Badge,
@@ -8,7 +11,6 @@ import {
   CardHeader,
   ErrorNote,
   PageHeader,
-  Skeleton,
   StatusBadge,
 } from "~/components/ui";
 import { dateTime, number, relativeTime } from "~/lib/format";
@@ -32,44 +34,47 @@ interface JobRun {
   timestamp: number;
 }
 
-export default function Jobs() {
-  const [queues, setQueues] = React.useState<QueueInfo[]>([]);
-  const [runs, setRuns] = React.useState<JobRun[]>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<unknown>(null);
+/** Queue depths change without anything on this page doing it, so poll. */
+const POLL_MS = 5000;
 
-  const load = React.useCallback(async () => {
-    setError(null);
-    try {
+export async function clientLoader() {
+  await appContext();
+
+  return withError<{ queues: QueueInfo[]; runs: JobRun[] }>(
+    { queues: [], runs: [] },
+    async () => {
       const [q, r] = await Promise.all([
         api.get<{ queues: QueueInfo[] }>("/api/v1/jobs/queues"),
         api.get<{ runs: JobRun[] }>("/api/v1/jobs/runs"),
       ]);
-      setQueues(q.queues ?? []);
-      setRuns(r.runs ?? []);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+      return { queues: q.queues ?? [], runs: r.runs ?? [] };
+    },
+  );
+}
 
-  React.useEffect(() => {
-    void load();
-    // Queue depths change without anything on this page doing it, so poll.
-    const timer = setInterval(() => void load(), 5000);
-    return () => clearInterval(timer);
-  }, [load]);
+export async function clientAction({ request }: Route.ClientActionArgs) {
+  const form = await request.formData();
+  const queue = encodeURIComponent(String(form.get("queue")));
 
-  async function retry(run: JobRun) {
-    setError(null);
-    try {
-      await api.post(`/api/v1/jobs/queues/${encodeURIComponent(run.queue)}/jobs/${run.id}/retry`);
-      await load();
-    } catch (err) {
-      setError(err);
-    }
+  try {
+    await api.post(`/api/v1/jobs/queues/${queue}/jobs/${String(form.get("id"))}/retry`);
+  } catch (err) {
+    return actionError(err);
   }
+  return null;
+}
+
+export default function Jobs({ loaderData }: Route.ComponentProps) {
+  const { queues, runs, error } = loaderData;
+  const fetcher = useFetcher<ActionFailure | null>();
+  const revalidator = useRevalidator();
+
+  // A timer subscription, not a fetch: the loader is still the only thing that
+  // talks to the API, this just asks it to run again.
+  React.useEffect(() => {
+    const timer = setInterval(() => void revalidator.revalidate(), POLL_MS);
+    return () => clearInterval(timer);
+  }, [revalidator]);
 
   function statusOf(run: JobRun) {
     if (run.failedReason) return "failed";
@@ -78,21 +83,19 @@ export default function Jobs() {
     return "pending";
   }
 
-  if (loading) return <Skeleton className="h-64 w-full" />;
-
   return (
     <div>
       <PageHeader
         title="Background jobs"
         description="Long-running work runs on BullMQ. Queues are drained by whichever service owns the work — the PDF and report queues by the Python document worker, the rest by the Node jobs service."
         actions={
-          <Button variant="outline" onClick={() => void load()}>
+          <Button variant="outline" onClick={() => void revalidator.revalidate()}>
             Refresh
           </Button>
         }
       />
 
-      <ErrorNote error={error} />
+      <ErrorNote error={error ?? fetcher.data?.error} />
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {queues.map((queue) => (
@@ -193,7 +196,17 @@ export default function Jobs() {
                     >
                       {r.failedReason}
                     </span>
-                    <Button size="sm" variant="outline" onClick={() => void retry(r)}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={fetcher.state !== "idle"}
+                      onClick={() =>
+                        void fetcher.submit(
+                          { queue: r.queue, id: r.id },
+                          { method: "post" },
+                        )
+                      }
+                    >
                       Retry
                     </Button>
                   </div>

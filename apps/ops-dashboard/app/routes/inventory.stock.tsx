@@ -1,11 +1,22 @@
-import * as React from "react";
-import { api } from "~/lib/api";
+import {
+  Form,
+  Link,
+  redirect,
+  useNavigate,
+  useNavigation,
+  useSearchParams,
+} from "react-router";
+import type { Route } from "./+types/inventory.stock";
+import { actionError, api, withError } from "~/lib/api";
+import { appContext } from "~/lib/session";
 import { canWrite } from "~/lib/auth-client";
+import { withoutParams } from "~/lib/resource";
 import { useOrg } from "~/components/org-context";
 import { DataTable } from "~/components/data-table";
 import {
   Badge,
   Button,
+  buttonClass,
   Card,
   ErrorNote,
   Field,
@@ -39,43 +50,107 @@ interface Summary {
   stock_value: number;
 }
 
-export default function Stock() {
-  const { role } = useOrg();
-  const writable = canWrite("inventory", role);
+interface ProductOption {
+  id: string;
+  sku: string;
+  name: string;
+}
 
-  const [rows, setRows] = React.useState<StockRow[]>([]);
-  const [summary, setSummary] = React.useState<Summary | null>(null);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<unknown>(null);
-  const [lowOnly, setLowOnly] = React.useState(false);
-  const [action, setAction] = React.useState<null | {
-    kind: "reserve" | "adjust";
-    row: StockRow;
-  }>(null);
+interface WarehouseOption {
+  id: string;
+  code: string;
+}
 
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [stockRes, summaryRes] = await Promise.all([
+interface StockData {
+  rows: StockRow[];
+  summary: Summary | null;
+  products: ProductOption[];
+  warehouses: WarehouseOption[];
+}
+
+export async function clientLoader({ request }: Route.ClientLoaderArgs) {
+  await appContext();
+
+  const params = new URL(request.url).searchParams;
+  const lowOnly = params.has("low");
+
+  const data = await withError<StockData>(
+    { rows: [], summary: null, products: [], warehouses: [] },
+    async () => {
+      const [stockRes, summaryRes, productsRes, warehousesRes] = await Promise.all([
         api.get<{ stock: StockRow[] }>("/api/v1/inventory/stock", {
           limit: 200,
           below_reorder: lowOnly ? "true" : undefined,
         }),
         api.get<Summary>("/api/v1/inventory/summary"),
+        // The book-in card needs both lists; it just stays hidden if they fail.
+        api
+          .get<{ products: ProductOption[] }>("/api/v1/inventory/products", {
+            limit: 200,
+          })
+          .catch(() => ({ products: [] as ProductOption[] })),
+        api
+          .get<{ warehouses: WarehouseOption[] }>("/api/v1/inventory/warehouses")
+          .catch(() => ({ warehouses: [] as WarehouseOption[] })),
       ]);
-      setRows(stockRes.stock ?? []);
-      setSummary(summaryRes);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setLoading(false);
-    }
-  }, [lowOnly]);
 
-  React.useEffect(() => {
-    void load();
-  }, [load]);
+      return {
+        rows: stockRes.stock ?? [],
+        summary: summaryRes,
+        products: productsRes.products ?? [],
+        warehouses: warehousesRes.warehouses ?? [],
+      };
+    },
+  );
+
+  const raw = params.get("action");
+  const kind: "reserve" | "adjust" | null =
+    raw === "reserve" || raw === "adjust" ? raw : null;
+  const actionRow = params.get("row");
+
+  return {
+    ...data,
+    lowOnly,
+    action:
+      kind && actionRow
+        ? { kind, row: data.rows.find((r) => r.id === actionRow) ?? null }
+        : null,
+  };
+}
+
+export async function clientAction({ request }: Route.ClientActionArgs) {
+  const form = await request.formData();
+
+  // Reserving holds units without shipping them; adjusting and booking in both
+  // move on-hand quantity, which is the same endpoint.
+  const endpoint =
+    form.get("intent") === "reserve"
+      ? "/api/v1/inventory/stock/reserve"
+      : "/api/v1/inventory/stock";
+
+  try {
+    await api.post(endpoint, {
+      product_id: String(form.get("product_id")),
+      warehouse_id: String(form.get("warehouse_id")),
+      quantity: Number(form.get("quantity")),
+    });
+  } catch (err) {
+    return actionError(err);
+  }
+
+  return redirect(withoutParams(request, "action", "row"));
+}
+
+export default function Stock({ loaderData, actionData }: Route.ComponentProps) {
+  const { rows, summary, products, warehouses, lowOnly, action, error } = loaderData;
+  const { role } = useOrg();
+  const writable = canWrite("inventory", role);
+  const navigation = useNavigation();
+  const [searchParams] = useSearchParams();
+
+  const toggleLow = new URLSearchParams(searchParams);
+  if (lowOnly) toggleLow.delete("low");
+  else toggleLow.set("low", "1");
 
   return (
     <div>
@@ -83,12 +158,12 @@ export default function Stock() {
         title="Stock"
         description="On-hand and reserved quantities per warehouse. Reservations are serialised by a Postgres advisory lock, so two orders cannot claim the same unit."
         actions={
-          <Button
-            variant={lowOnly ? "secondary" : "ghost"}
-            onClick={() => setLowOnly((v) => !v)}
+          <Link
+            to={`?${toggleLow}`}
+            className={buttonClass({ variant: lowOnly ? "secondary" : "ghost" })}
           >
             {lowOnly ? "Showing low stock" : "Show low stock only"}
-          </Button>
+          </Link>
         }
       />
 
@@ -115,7 +190,7 @@ export default function Stock() {
 
       <Card className="mt-3">
         <DataTable
-          loading={loading}
+          loading={navigation.state === "loading"}
           rows={rows}
           emptyTitle="No stock records"
           emptyDescription="Add a product and a warehouse, then book in some quantity."
@@ -146,9 +221,7 @@ export default function Stock() {
               key: "available",
               header: "Available",
               align: "right",
-              render: (r) => (
-                <span className="font-medium">{number(r.available)}</span>
-              ),
+              render: (r) => <span className="font-medium">{number(r.available)}</span>,
             },
             {
               key: "status",
@@ -167,20 +240,18 @@ export default function Stock() {
               render: (r) =>
                 writable ? (
                   <div className="flex justify-end gap-1.5">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setAction({ kind: "reserve", row: r })}
+                    <Link
+                      to={`?${rowAction(searchParams, "reserve", r.id)}`}
+                      className={buttonClass({ size: "sm", variant: "outline" })}
                     >
                       Reserve
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setAction({ kind: "adjust", row: r })}
+                    </Link>
+                    <Link
+                      to={`?${rowAction(searchParams, "adjust", r.id)}`}
+                      className={buttonClass({ size: "sm", variant: "ghost" })}
                     >
                       Adjust
-                    </Button>
+                    </Link>
                   </div>
                 ) : null,
             },
@@ -188,79 +259,60 @@ export default function Stock() {
         />
       </Card>
 
-      <StockActionModal
-        action={action}
-        onClose={() => setAction(null)}
-        onDone={() => {
-          setAction(null);
-          void load();
-        }}
-      />
+      {action?.row ? (
+        <StockActionModal
+          kind={action.kind}
+          row={action.row}
+          error={actionData?.error ?? null}
+          closeTo={`/inventory/stock${lowOnly ? "?low=1" : ""}`}
+        />
+      ) : null}
 
-      {writable ? <BookInCard onDone={load} /> : null}
+      {writable && products.length > 0 && warehouses.length > 0 ? (
+        <BookInCard products={products} warehouses={warehouses} />
+      ) : null}
     </div>
   );
 }
 
+function rowAction(params: URLSearchParams, kind: string, id: string) {
+  const next = new URLSearchParams(params);
+  next.set("action", kind);
+  next.set("row", id);
+  return next.toString();
+}
+
 function StockActionModal({
-  action,
-  onClose,
-  onDone,
+  kind,
+  row,
+  error,
+  closeTo,
 }: {
-  action: null | { kind: "reserve" | "adjust"; row: StockRow };
-  onClose: () => void;
-  onDone: () => void;
+  kind: "reserve" | "adjust";
+  row: StockRow;
+  error: string | null;
+  closeTo: string;
 }) {
-  const [quantity, setQuantity] = React.useState("1");
-  const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState<unknown>(null);
-
-  React.useEffect(() => {
-    if (action) {
-      setQuantity("1");
-      setError(null);
-    }
-  }, [action]);
-
-  if (!action) return null;
-  const { kind, row } = action;
-
-  async function submit() {
-    setBusy(true);
-    setError(null);
-    try {
-      if (kind === "reserve") {
-        await api.post("/api/v1/inventory/stock/reserve", {
-          product_id: row.product_id,
-          warehouse_id: row.warehouse_id,
-          quantity: Number(quantity),
-        });
-      } else {
-        await api.post("/api/v1/inventory/stock", {
-          product_id: row.product_id,
-          warehouse_id: row.warehouse_id,
-          quantity: Number(quantity),
-        });
-      }
-      onDone();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
+  const navigate = useNavigate();
+  const navigation = useNavigation();
+  const busy = navigation.state === "submitting";
 
   return (
     <Modal
       open
-      onClose={onClose}
+      onClose={() => void navigate(closeTo)}
       title={kind === "reserve" ? `Reserve ${row.sku}` : `Adjust ${row.sku}`}
       footer={
         <>
-          <Button variant="outline" onClick={onClose} disabled={busy}>
+          <Link to={closeTo} className={buttonClass({ variant: "outline" })}>
             Cancel
-          </Button>
-          <Button variant="primary" onClick={submit} disabled={busy}>
+          </Link>
+          <Button
+            type="submit"
+            form="stock-action-form"
+            variant="primary"
+            disabled={busy}
+          >
             {busy ? "Working…" : kind === "reserve" ? "Reserve" : "Apply"}
           </Button>
         </>
@@ -272,76 +324,47 @@ function StockActionModal({
           : `Adds to the on-hand quantity in ${row.warehouse_code}. Use a negative number to remove. Every change is written to the movement ledger.`}
       </p>
 
-      <Field label="Quantity">
-        <Input
-          type="number"
-          value={quantity}
-          onChange={(e) => setQuantity(e.target.value)}
-          min={kind === "reserve" ? 1 : undefined}
-        />
-      </Field>
+      <Form method="post" id="stock-action-form">
+        <input type="hidden" name="intent" value={kind} />
+        <input type="hidden" name="product_id" value={row.product_id} />
+        <input type="hidden" name="warehouse_id" value={row.warehouse_id} />
 
-      <div className="mt-3">
-        <ErrorNote error={error} />
-      </div>
+        <Field label="Quantity">
+          <Input
+            name="quantity"
+            type="number"
+            defaultValue="1"
+            min={kind === "reserve" ? 1 : undefined}
+          />
+        </Field>
+
+        <div className="mt-3">
+          <ErrorNote error={error} />
+        </div>
+      </Form>
     </Modal>
   );
 }
 
 /** Books stock in for a product/warehouse pair that has no row yet. */
-function BookInCard({ onDone }: { onDone: () => void }) {
-  const [products, setProducts] = React.useState<{ id: string; sku: string; name: string }[]>([]);
-  const [warehouses, setWarehouses] = React.useState<{ id: string; code: string }[]>([]);
-  const [form, setForm] = React.useState({ product_id: "", warehouse_id: "", quantity: "" });
-  const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState<unknown>(null);
-
-  React.useEffect(() => {
-    void (async () => {
-      try {
-        const [p, w] = await Promise.all([
-          api.get<{ products: typeof products }>("/api/v1/inventory/products", { limit: 200 }),
-          api.get<{ warehouses: typeof warehouses }>("/api/v1/inventory/warehouses"),
-        ]);
-        setProducts(p.products ?? []);
-        setWarehouses(w.warehouses ?? []);
-      } catch {
-        // Non-fatal: the card just stays empty if the lists cannot load.
-      }
-    })();
-  }, []);
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      await api.post("/api/v1/inventory/stock", {
-        product_id: form.product_id,
-        warehouse_id: form.warehouse_id,
-        quantity: Number(form.quantity),
-      });
-      setForm({ product_id: "", warehouse_id: "", quantity: "" });
-      onDone();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  if (products.length === 0 || warehouses.length === 0) return null;
+function BookInCard({
+  products,
+  warehouses,
+}: {
+  products: ProductOption[];
+  warehouses: WarehouseOption[];
+}) {
+  const navigation = useNavigation();
+  const busy = navigation.state === "submitting";
 
   return (
     <Card className="mt-4 p-4">
       <h2 className="mb-3 text-sm font-semibold">Book stock in</h2>
-      <form onSubmit={submit} className="grid gap-3 sm:grid-cols-4 sm:items-end">
+      <Form method="post" className="grid gap-3 sm:grid-cols-4 sm:items-end">
+        <input type="hidden" name="intent" value="adjust" />
+
         <Field label="Product">
-          <Select
-            required
-            value={form.product_id}
-            onChange={(e) => setForm((f) => ({ ...f, product_id: e.target.value }))}
-          >
+          <Select name="product_id" required defaultValue="">
             <option value="">Select…</option>
             {products.map((p) => (
               <option key={p.id} value={p.id}>
@@ -351,11 +374,7 @@ function BookInCard({ onDone }: { onDone: () => void }) {
           </Select>
         </Field>
         <Field label="Warehouse">
-          <Select
-            required
-            value={form.warehouse_id}
-            onChange={(e) => setForm((f) => ({ ...f, warehouse_id: e.target.value }))}
-          >
+          <Select name="warehouse_id" required defaultValue="">
             <option value="">Select…</option>
             {warehouses.map((w) => (
               <option key={w.id} value={w.id}>
@@ -365,20 +384,12 @@ function BookInCard({ onDone }: { onDone: () => void }) {
           </Select>
         </Field>
         <Field label="Quantity">
-          <Input
-            type="number"
-            required
-            value={form.quantity}
-            onChange={(e) => setForm((f) => ({ ...f, quantity: e.target.value }))}
-          />
+          <Input name="quantity" type="number" required />
         </Field>
-        <Button type="submit" variant="primary" disabled={busy} onClick={submit}>
+        <Button type="submit" variant="primary" disabled={busy}>
           {busy ? "Saving…" : "Book in"}
         </Button>
-      </form>
-      <div className="mt-3">
-        <ErrorNote error={error} />
-      </div>
+      </Form>
     </Card>
   );
 }

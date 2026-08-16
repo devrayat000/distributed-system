@@ -1,11 +1,21 @@
 import * as React from "react";
-import { Link, useParams } from "react-router";
-import { api, downloadFile } from "~/lib/api";
+import {
+  Form,
+  Link,
+  redirect,
+  useFetcher,
+  useNavigate,
+  useNavigation,
+} from "react-router";
+import type { Route } from "./+types/finance.invoice-detail";
+import { actionError, api, downloadFile } from "~/lib/api";
+import { appContext } from "~/lib/session";
 import { canWrite } from "~/lib/auth-client";
 import { useOrg } from "~/components/org-context";
 import { DataTable } from "~/components/data-table";
 import {
   Button,
+  buttonClass,
   Card,
   CardBody,
   CardHeader,
@@ -14,7 +24,7 @@ import {
   Input,
   Modal,
   PageHeader,
-  Skeleton,
+  Select,
   StatusBadge,
 } from "~/components/ui";
 import { date, dateTime, money } from "~/lib/format";
@@ -63,65 +73,70 @@ interface RenderedDoc {
   created_at: string;
 }
 
-export default function InvoiceDetail() {
-  const { id } = useParams();
+export async function clientLoader({ params, request }: Route.ClientLoaderArgs) {
+  await appContext();
+
+  const [invoiceRes, paymentsRes] = await Promise.all([
+    api.get<{ invoice: Invoice }>(`/api/v1/finance/invoices/${params.id}`),
+    api.get<{ payments: Payment[] }>("/api/v1/finance/payments", {
+      invoice_id: params.id,
+    }),
+  ]);
+
+  // The PDF is produced by a background job, so it may not exist yet.
+  const docs = await api
+    .get<{ documents: RenderedDoc[] }>("/api/v1/documents", {
+      entity_id: params.id,
+    })
+    .catch(() => ({ documents: [] as RenderedDoc[] }));
+
+  return {
+    invoice: invoiceRes.invoice,
+    payments: paymentsRes.payments ?? [],
+    documents: docs.documents ?? [],
+    paying: new URL(request.url).searchParams.has("pay"),
+  };
+}
+
+export async function clientAction({ params, request }: Route.ClientActionArgs) {
+  const form = await request.formData();
+  const base = `/api/v1/finance/invoices/${params.id}`;
+
+  try {
+    switch (form.get("intent")) {
+      case "issue":
+        await api.post(`${base}/issue`);
+        return null;
+
+      case "pay":
+        await api.post(`${base}/pay`, {
+          amount: Number(form.get("amount")),
+          payment_method: String(form.get("payment_method")),
+          reference: String(form.get("reference") ?? "") || undefined,
+        });
+        // Dropping ?pay closes the modal and revalidates in one step.
+        return redirect(`/finance/invoices/${params.id}`);
+
+      default:
+        return null;
+    }
+  } catch (err) {
+    return actionError(err);
+  }
+}
+
+export default function InvoiceDetail({
+  loaderData,
+  actionData,
+}: Route.ComponentProps) {
+  const { invoice, payments, documents, paying } = loaderData;
   const { role } = useOrg();
   const writable = canWrite("finance", role);
-
-  const [invoice, setInvoice] = React.useState<Invoice | null>(null);
-  const [payments, setPayments] = React.useState<Payment[]>([]);
-  const [documents, setDocuments] = React.useState<RenderedDoc[]>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<unknown>(null);
-  const [busy, setBusy] = React.useState(false);
-  const [paying, setPaying] = React.useState(false);
-
-  const load = React.useCallback(async () => {
-    if (!id) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const [invoiceRes, paymentsRes] = await Promise.all([
-        api.get<{ invoice: Invoice }>(`/api/v1/finance/invoices/${id}`),
-        api.get<{ payments: Payment[] }>("/api/v1/finance/payments", { invoice_id: id }),
-      ]);
-      setInvoice(invoiceRes.invoice);
-      setPayments(paymentsRes.payments ?? []);
-
-      // The PDF is produced by a background job, so it may not exist yet.
-      const docs = await api
-        .get<{ documents: RenderedDoc[] }>("/api/v1/documents", { entity_id: id })
-        .catch(() => ({ documents: [] }));
-      setDocuments(docs.documents ?? []);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setLoading(false);
-    }
-  }, [id]);
-
-  React.useEffect(() => {
-    void load();
-  }, [load]);
-
-  async function issue() {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.post(`/api/v1/finance/invoices/${id}/issue`);
-      await load();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  if (loading) return <Skeleton className="h-64 w-full" />;
-  if (!invoice) return <ErrorNote error={error ?? "Invoice not found."} />;
+  const fetcher = useFetcher();
 
   const readyDoc = documents.find((d) => d.status === "completed");
   const pendingDoc = documents.find((d) => d.status === "pending");
+  const issuing = fetcher.state === "submitting";
 
   return (
     <div>
@@ -153,21 +168,30 @@ export default function InvoiceDetail() {
             ) : null}
 
             {writable && invoice.status === "draft" ? (
-              <Button variant="primary" onClick={issue} disabled={busy}>
-                {busy ? "Issuing…" : "Issue invoice"}
+              <Button
+                variant="primary"
+                disabled={issuing}
+                onClick={() =>
+                  void fetcher.submit({ intent: "issue" }, { method: "post" })
+                }
+              >
+                {issuing ? "Issuing…" : "Issue invoice"}
               </Button>
             ) : null}
 
             {writable && invoice.amount_due > 0 && invoice.status !== "draft" ? (
-              <Button variant="primary" onClick={() => setPaying(true)}>
+              <Link
+                to={`/finance/invoices/${invoice.id}?pay=1`}
+                className={buttonClass({ variant: "primary" })}
+              >
                 Record payment
-              </Button>
+              </Link>
             ) : null}
           </>
         }
       />
 
-      <ErrorNote error={error} />
+      <ErrorNote error={fetcher.data?.error} />
 
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-2">
@@ -218,7 +242,9 @@ export default function InvoiceDetail() {
                   key: "amount",
                   header: "Amount",
                   render: (r) => (
-                    <span className="font-medium">{money(r.amount, invoice.currency)}</span>
+                    <span className="font-medium">
+                      {money(r.amount, invoice.currency)}
+                    </span>
                   ),
                 },
                 { key: "method", header: "Method", render: (r) => r.payment_method },
@@ -265,15 +291,9 @@ export default function InvoiceDetail() {
         </Card>
       </div>
 
-      <PaymentModal
-        open={paying}
-        invoice={invoice}
-        onClose={() => setPaying(false)}
-        onDone={() => {
-          setPaying(false);
-          void load();
-        }}
-      />
+      {paying ? (
+        <PaymentModal invoice={invoice} error={actionData?.error ?? null} />
+      ) : null}
     </div>
   );
 }
@@ -288,92 +308,66 @@ function Row({ label, value }: { label: string; value: React.ReactNode }) {
 }
 
 function PaymentModal({
-  open,
   invoice,
-  onClose,
-  onDone,
+  error,
 }: {
-  open: boolean;
   invoice: Invoice;
-  onClose: () => void;
-  onDone: () => void;
+  error: string | null;
 }) {
-  const [amount, setAmount] = React.useState("");
-  const [method, setMethod] = React.useState("bank_transfer");
-  const [reference, setReference] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState<unknown>(null);
-
-  React.useEffect(() => {
-    if (open) {
-      // Settling in full is the common case, so pre-fill it.
-      setAmount(String(invoice.amount_due));
-      setError(null);
-    }
-  }, [open, invoice.amount_due]);
-
-  async function submit() {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.post(`/api/v1/finance/invoices/${invoice.id}/pay`, {
-        amount: Number(amount),
-        payment_method: method,
-        reference: reference || undefined,
-      });
-      onDone();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
+  const navigate = useNavigate();
+  const navigation = useNavigation();
+  const busy = navigation.state === "submitting";
+  const closeTo = `/finance/invoices/${invoice.id}`;
 
   return (
     <Modal
-      open={open}
-      onClose={onClose}
+      open
+      onClose={() => void navigate(closeTo)}
       title={`Record payment for ${invoice.invoice_number}`}
       footer={
         <>
-          <Button variant="outline" onClick={onClose} disabled={busy}>
+          <Link to={closeTo} className={buttonClass({ variant: "outline" })}>
             Cancel
-          </Button>
-          <Button variant="primary" onClick={submit} disabled={busy}>
+          </Link>
+          <Button
+            type="submit"
+            form="record-payment-form"
+            variant="primary"
+            disabled={busy}
+          >
             {busy ? "Recording…" : "Record payment"}
           </Button>
         </>
       }
     >
-      <div className="space-y-3">
+      <Form method="post" id="record-payment-form" className="space-y-3">
+        <input type="hidden" name="intent" value="pay" />
+
         <Field
           label="Amount"
           hint={`Outstanding: ${money(invoice.amount_due, invoice.currency)}`}
         >
+          {/* Settling in full is the common case, so pre-fill it. */}
           <Input
+            name="amount"
             type="number"
             step="any"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
+            defaultValue={String(invoice.amount_due)}
           />
         </Field>
         <Field label="Method">
-          <select
-            className="w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-sm"
-            value={method}
-            onChange={(e) => setMethod(e.target.value)}
-          >
+          <Select name="payment_method" defaultValue="bank_transfer">
             <option value="bank_transfer">Bank transfer</option>
             <option value="card">Card</option>
             <option value="cash">Cash</option>
             <option value="cheque">Cheque</option>
-          </select>
+          </Select>
         </Field>
         <Field label="Reference">
-          <Input value={reference} onChange={(e) => setReference(e.target.value)} />
+          <Input name="reference" />
         </Field>
         <ErrorNote error={error} />
-      </div>
+      </Form>
     </Modal>
   );
 }

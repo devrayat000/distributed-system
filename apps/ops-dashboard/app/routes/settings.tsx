@@ -1,6 +1,8 @@
-import * as React from "react";
-import { authClient, ROLE_LABELS, useSession, type OrgRole } from "~/lib/auth-client";
-import { useOrg } from "~/components/org-context";
+import { Form, useNavigation } from "react-router";
+import type { Route } from "./+types/settings";
+import { withError } from "~/lib/api";
+import { authClient, ROLE_LABELS, type OrgRole } from "~/lib/auth-client";
+import { appContext } from "~/lib/session";
 import { DataTable } from "~/components/data-table";
 import {
   Badge,
@@ -31,46 +33,75 @@ interface Invitation {
   expiresAt: string;
 }
 
-export default function Settings() {
-  const { data: session } = useSession();
-  const { activeOrg, role, reload } = useOrg();
+interface SettingsData {
+  members: Member[];
+  invitations: Invitation[];
+}
 
-  const [members, setMembers] = React.useState<Member[]>([]);
-  const [invitations, setInvitations] = React.useState<Invitation[]>([]);
-  const [error, setError] = React.useState<unknown>(null);
-  const [loading, setLoading] = React.useState(true);
+export async function clientLoader() {
+  const context = await appContext();
 
-  const isAdmin = role === "admin";
+  const data = await withError<SettingsData>(
+    { members: [], invitations: [] },
+    async () => {
+      if (!context.activeOrg) return { members: [], invitations: [] };
 
-  const load = React.useCallback(async () => {
-    if (!activeOrg) return;
-    setLoading(true);
-    setError(null);
-    try {
       const full = await authClient.organization.getFullOrganization({
-        query: { organizationId: activeOrg.id },
+        query: { organizationId: context.activeOrg.id },
       });
+
       // The client plugin is configured without our custom `ac`/`roles`, so
       // its inferred shape knows only owner/admin/member. The server is the
       // authority on roles; widen here rather than duplicating the access
       // control definition in the browser bundle.
-      const data = full.data as unknown as
+      const org = full.data as unknown as
         | { members?: Member[]; invitations?: Invitation[] }
         | undefined;
-      setMembers(data?.members ?? []);
-      setInvitations(
-        (data?.invitations ?? []).filter((i) => i.status === "pending"),
-      );
-    } catch (err) {
-      setError(err);
-    } finally {
-      setLoading(false);
-    }
-  }, [activeOrg]);
 
-  React.useEffect(() => {
-    void load();
-  }, [load]);
+      return {
+        members: org?.members ?? [],
+        invitations: (org?.invitations ?? []).filter((i) => i.status === "pending"),
+      };
+    },
+  );
+
+  return { ...data, context };
+}
+
+export async function clientAction({ request }: Route.ClientActionArgs) {
+  const form = await request.formData();
+  const organizationId = String(form.get("organizationId"));
+  if (!organizationId) return { error: "No active organization.", sent: false };
+
+  try {
+    const result = await authClient.organization.inviteMember({
+      email: String(form.get("email")),
+      // Same reason as the loader: `accountant`, `sales_rep` and
+      // `inventory_manager` are defined on the server's access control.
+      role: String(form.get("role")) as never,
+      organizationId,
+    });
+
+    if (result.error) {
+      return {
+        error: result.error.message ?? "Could not send the invitation.",
+        sent: false,
+      };
+    }
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err.message : String(err),
+      sent: false,
+    };
+  }
+
+  return { error: null, sent: true };
+}
+
+export default function Settings({ loaderData, actionData }: Route.ComponentProps) {
+  const { members, invitations, context, error } = loaderData;
+  const { user, activeOrg, role } = context;
+  const isAdmin = role === "admin";
 
   return (
     <div>
@@ -105,11 +136,11 @@ export default function Settings() {
         <Card>
           <CardHeader title="Your profile" />
           <CardBody className="space-y-2 text-sm">
-            <Row label="Name" value={session?.user.name || "—"} />
-            <Row label="Email" value={session?.user.email ?? "—"} />
+            <Row label="Name" value={user?.name || "—"} />
+            <Row label="Email" value={user?.email ?? "—"} />
             <Row
               label="User ID"
-              value={<span className="font-mono text-xs">{session?.user.id ?? "—"}</span>}
+              value={<span className="font-mono text-xs">{user?.id ?? "—"}</span>}
             />
           </CardBody>
         </Card>
@@ -130,13 +161,16 @@ export default function Settings() {
       </div>
 
       {isAdmin ? (
-        <InviteCard organizationId={activeOrg?.id} onInvited={load} />
+        <InviteCard
+          organizationId={activeOrg?.id}
+          error={actionData?.error ?? null}
+          sent={actionData?.sent ?? false}
+        />
       ) : null}
 
       <Card className="mt-4">
         <CardHeader title="Members" description={`${members.length} in this organization.`} />
         <DataTable
-          loading={loading}
           rows={members}
           emptyTitle="No members"
           columns={[
@@ -209,45 +243,15 @@ function Row({ label, value }: { label: string; value: React.ReactNode }) {
 
 function InviteCard({
   organizationId,
-  onInvited,
+  error,
+  sent,
 }: {
   organizationId: string | undefined;
-  onInvited: () => void;
+  error: string | null;
+  sent: boolean;
 }) {
-  const [email, setEmail] = React.useState("");
-  const [role, setRole] = React.useState<OrgRole>("member");
-  const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState<unknown>(null);
-  const [sent, setSent] = React.useState(false);
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!organizationId) return;
-
-    setBusy(true);
-    setError(null);
-    setSent(false);
-    try {
-      const result = await authClient.organization.inviteMember({
-        email,
-        // Same reason as above: `accountant`, `sales_rep` and
-        // `inventory_manager` are defined on the server's access control.
-        role: role as never,
-        organizationId,
-      });
-      if (result.error) {
-        setError(new Error(result.error.message ?? "Could not send the invitation."));
-        return;
-      }
-      setEmail("");
-      setSent(true);
-      onInvited();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
+  const navigation = useNavigation();
+  const busy = navigation.state === "submitting";
 
   return (
     <Card className="mt-4">
@@ -256,18 +260,19 @@ function InviteCard({
         description="The role decides what they may change once they accept."
       />
       <CardBody>
-        <form onSubmit={submit} className="grid gap-3 sm:grid-cols-3 sm:items-end">
+        <Form method="post" className="grid gap-3 sm:grid-cols-3 sm:items-end">
+          <input type="hidden" name="organizationId" value={organizationId ?? ""} />
+
           <Field label="Email">
             <Input
               type="email"
+              name="email"
               required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
               placeholder="colleague@company.com"
             />
           </Field>
           <Field label="Role">
-            <Select value={role} onChange={(e) => setRole(e.target.value as OrgRole)}>
+            <Select name="role" defaultValue="member">
               {(Object.keys(ROLE_LABELS) as OrgRole[]).map((r) => (
                 <option key={r} value={r}>
                   {ROLE_LABELS[r]}
@@ -275,10 +280,10 @@ function InviteCard({
               ))}
             </Select>
           </Field>
-          <Button type="submit" variant="primary" disabled={busy} onClick={submit}>
+          <Button type="submit" variant="primary" disabled={busy}>
             {busy ? "Sending…" : "Send invitation"}
           </Button>
-        </form>
+        </Form>
 
         {sent ? (
           <p className="mt-3 text-xs text-positive">

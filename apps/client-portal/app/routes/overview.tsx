@@ -1,13 +1,13 @@
-import * as React from "react";
 import { Link } from "react-router";
-import { api } from "~/lib/api";
+import type { Route } from "./+types/overview";
+import { api, withError } from "~/lib/api";
+import { appContext } from "~/lib/session";
 import {
   Card,
   CardBody,
   CardHeader,
   ErrorNote,
   PageHeader,
-  Skeleton,
   Stat,
   StatusBadge,
 } from "~/components/ui";
@@ -41,49 +41,38 @@ interface Quote {
   validUntil: string | null;
 }
 
-export default function Overview() {
-  const [summary, setSummary] = React.useState<FinanceSummary | null>(null);
-  const [invoices, setInvoices] = React.useState<Invoice[]>([]);
-  const [quotes, setQuotes] = React.useState<Quote[]>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<unknown>(null);
+interface OverviewData {
+  summary: FinanceSummary | null;
+  invoices: Invoice[];
+  quotes: Quote[];
+}
 
-  React.useEffect(() => {
-    void (async () => {
-      setLoading(true);
-      try {
-        const [s, i, q] = await Promise.all([
-          api.get<FinanceSummary>("/api/v1/finance/summary"),
-          api.get<{ invoices: Invoice[] }>("/api/v1/finance/invoices", { limit: 5 }),
-          api.get<{ quotes: Quote[] }>("/api/v1/crm/quotes", {
-            limit: 5,
-            status: "sent",
-          }),
-        ]);
-        setSummary(s);
-        setInvoices(i.invoices ?? []);
-        setQuotes(q.quotes ?? []);
-      } catch (err) {
-        setError(err);
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, []);
+export async function clientLoader() {
+  await appContext();
 
-  if (loading) {
-    return (
-      <div className="space-y-4">
-        <Skeleton className="h-8 w-48" />
-        <div className="grid gap-3 sm:grid-cols-3">
-          {Array.from({ length: 3 }).map((_, i) => (
-            <Skeleton key={i} className="h-24" />
-          ))}
-        </div>
-      </div>
-    );
-  }
+  return withError<OverviewData>(
+    { summary: null, invoices: [], quotes: [] },
+    async () => {
+      const [summary, invoices, quotes] = await Promise.all([
+        api.get<FinanceSummary>("/api/v1/finance/summary"),
+        api.get<{ invoices: Invoice[] }>("/api/v1/finance/invoices", { limit: 5 }),
+        api.get<{ quotes: Quote[] }>("/api/v1/crm/quotes", {
+          limit: 5,
+          status: "sent",
+        }),
+      ]);
 
+      return {
+        summary,
+        invoices: invoices.invoices ?? [],
+        quotes: quotes.quotes ?? [],
+      };
+    },
+  );
+}
+
+export default function Overview({ loaderData }: Route.ComponentProps) {
+  const { summary, invoices, quotes, error } = loaderData;
   const openInvoices = invoices.filter((i) => i.amount_due > 0);
 
   return (
@@ -176,7 +165,9 @@ export default function Overview() {
                   <div>
                     <p className="text-sm font-medium">{quote.quoteNumber}</p>
                     <p className="text-xs text-ink-3">
-                      {quote.validUntil ? `Valid until ${date(quote.validUntil)}` : "No expiry"}
+                      {quote.validUntil
+                        ? `Valid until ${date(quote.validUntil)}`
+                        : "No expiry"}
                     </p>
                   </div>
                   <p className="text-sm font-medium">

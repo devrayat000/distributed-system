@@ -1,4 +1,6 @@
-import { ResourcePage } from "~/components/resource-page";
+import type { Route } from "./+types/finance.payments";
+import { createResource, loadResourceList } from "~/lib/resource";
+import { ResourcePage, type FormField } from "~/components/resource-page";
 import { Badge } from "~/components/ui";
 import { dateTime, humanize, money } from "~/lib/format";
 
@@ -11,14 +13,47 @@ interface Payment {
   received_at: string;
 }
 
-export default function Payments() {
+const ENDPOINT = "/api/v1/finance/payments";
+
+const CREATE_FIELDS: FormField[] = [
+  { name: "invoice_id", label: "Invoice ID", required: true },
+  { name: "amount", label: "Amount", type: "number", required: true },
+  {
+    name: "payment_method",
+    label: "Method",
+    type: "select",
+    defaultValue: "bank_transfer",
+    options: [
+      { value: "bank_transfer", label: "Bank transfer" },
+      { value: "card", label: "Card" },
+      { value: "cash", label: "Cash" },
+      { value: "cheque", label: "Cheque" },
+    ],
+  },
+  { name: "reference", label: "Reference" },
+];
+
+export async function clientLoader({ request }: Route.ClientLoaderArgs) {
+  return loadResourceList<Payment>(request, {
+    endpoint: ENDPOINT,
+    listKey: "payments",
+  });
+}
+
+export async function clientAction({ request }: Route.ClientActionArgs) {
+  return createResource(request, { endpoint: ENDPOINT, fields: CREATE_FIELDS });
+}
+
+export default function Payments({ loaderData, actionData }: Route.ComponentProps) {
   return (
     <ResourcePage<Payment>
       title="Payments"
       description="Every receipt posts its matching cash entry in the same transaction, so a payment cannot exist without the ledger line that explains it."
-      endpoint="/api/v1/finance/payments"
-      listKey="payments"
       domain="finance"
+      rows={loaderData.rows}
+      total={loaderData.total}
+      error={loaderData.error}
+      actionData={actionData}
       searchable={false}
       columns={[
         {
@@ -45,23 +80,7 @@ export default function Payments() {
           render: (r) => dateTime(r.received_at),
         },
       ]}
-      createFields={[
-        { name: "invoice_id", label: "Invoice ID", required: true },
-        { name: "amount", label: "Amount", type: "number", required: true },
-        {
-          name: "payment_method",
-          label: "Method",
-          type: "select",
-          defaultValue: "bank_transfer",
-          options: [
-            { value: "bank_transfer", label: "Bank transfer" },
-            { value: "card", label: "Card" },
-            { value: "cash", label: "Cash" },
-            { value: "cheque", label: "Cheque" },
-          ],
-        },
-        { name: "reference", label: "Reference" },
-      ]}
+      createFields={CREATE_FIELDS}
     />
   );
 }

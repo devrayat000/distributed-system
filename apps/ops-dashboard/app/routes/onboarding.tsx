@@ -1,55 +1,57 @@
-import * as React from "react";
-import { useNavigate } from "react-router";
-import { authClient, useSession } from "~/lib/auth-client";
-import { refreshGatewayToken } from "~/lib/api";
+import { Form, redirect, useNavigation } from "react-router";
+import type { Route } from "./+types/onboarding";
+import { authClient } from "~/lib/auth-client";
+import { appContext, resetAppContext } from "~/lib/session";
 import { Button, Card, ErrorNote, Field, Input } from "~/components/ui";
 
-export default function Onboarding() {
-  const navigate = useNavigate();
-  const { data: session, isPending } = useSession();
+export async function clientLoader() {
+  const context = await appContext();
+  if (!context.user) throw redirect("/login");
+  // Already in an organization: there is nothing to onboard.
+  if (context.organizations.length > 0) throw redirect("/");
+  return null;
+}
 
-  const [name, setName] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
+export async function clientAction({ request }: Route.ClientActionArgs) {
+  const form = await request.formData();
+  const name = String(form.get("name"));
 
-  React.useEffect(() => {
-    if (!isPending && !session?.user) navigate("/login", { replace: true });
-  }, [isPending, session, navigate]);
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    // Slugs are unique across the instance, so a suffix keeps two "Acme"s
+    // from colliding on the very first screen a user sees.
+    .concat("-", Math.random().toString(36).slice(2, 6));
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-
-    try {
-      const slug = name
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "")
-        // Slugs are unique across the instance, so a suffix keeps two
-        // "Acme"s from colliding on the very first screen a user sees.
-        .concat("-", Math.random().toString(36).slice(2, 6));
-
-      const created = await authClient.organization.create({ name, slug });
-      if (created.error) {
-        setError(created.error.message ?? "Could not create the organization.");
-        return;
-      }
-
-      // The creator becomes admin; the token has to be reminted so org_id and
-      // org_role reach the services.
-      await authClient.organization.setActive({
-        organizationId: (created.data as { id: string }).id,
-      });
-      await refreshGatewayToken();
-
-      window.location.href = "/";
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create the organization.");
-    } finally {
-      setBusy(false);
+  try {
+    const created = await authClient.organization.create({ name, slug });
+    if (created.error) {
+      return {
+        error: created.error.message ?? "Could not create the organization.",
+      };
     }
+
+    // The creator becomes admin; the token has to be reminted so org_id and
+    // org_role reach the services.
+    await authClient.organization.setActive({
+      organizationId: (created.data as { id: string }).id,
+    });
+  } catch (err) {
+    return {
+      error:
+        err instanceof Error ? err.message : "Could not create the organization.",
+    };
   }
+
+  resetAppContext();
+  await appContext();
+  return redirect("/");
+}
+
+export default function Onboarding({ actionData }: Route.ComponentProps) {
+  const navigation = useNavigation();
+  const busy = navigation.state !== "idle";
 
   return (
     <div className="flex min-h-screen items-center justify-center p-4">
@@ -60,28 +62,17 @@ export default function Onboarding() {
           administrator.
         </p>
 
-        <form onSubmit={submit} className="space-y-3">
+        <Form method="post" className="space-y-3">
           <Field label="Organization name">
-            <Input
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Acme Industrial"
-            />
+            <Input name="name" required placeholder="Acme Industrial" />
           </Field>
 
-          <ErrorNote error={error} />
+          <ErrorNote error={actionData?.error} />
 
-          <Button
-            type="submit"
-            variant="primary"
-            className="w-full"
-            disabled={busy || name.trim().length === 0}
-            onClick={submit}
-          >
+          <Button type="submit" variant="primary" className="w-full" disabled={busy}>
             {busy ? "Creating…" : "Create organization"}
           </Button>
-        </form>
+        </Form>
       </Card>
     </div>
   );

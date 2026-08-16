@@ -1,5 +1,6 @@
-import * as React from "react";
-import { api } from "~/lib/api";
+import type { Route } from "./+types/analytics";
+import { api, withError } from "~/lib/api";
+import { appContext } from "~/lib/session";
 import { BarSeries, ChartWithTable, RankedBars, TrendLine } from "~/components/charts";
 import {
   Card,
@@ -7,7 +8,6 @@ import {
   CardHeader,
   ErrorNote,
   PageHeader,
-  Skeleton,
   Stat,
 } from "~/components/ui";
 import { humanize, money, monthLabel, number, percent } from "~/lib/format";
@@ -47,46 +47,32 @@ const AGING_LABELS: Record<string, string> = {
   over_90: "Over 90 days",
 };
 
-export default function Analytics() {
-  const [crm, setCrm] = React.useState<CrmSummary | null>(null);
-  const [revenue, setRevenue] = React.useState<RevenueReport | null>(null);
-  const [aging, setAging] = React.useState<ArAging | null>(null);
-  const [inventory, setInventory] = React.useState<InventorySummary | null>(null);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<unknown>(null);
+interface AnalyticsData {
+  crm: CrmSummary | null;
+  revenue: RevenueReport | null;
+  aging: ArAging | null;
+  inventory: InventorySummary | null;
+}
 
-  React.useEffect(() => {
-    void (async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const [c, r, a, i] = await Promise.all([
-          api.get<CrmSummary>("/api/v1/crm/summary"),
-          api.get<RevenueReport>("/api/v1/finance/reports/revenue"),
-          api.get<ArAging>("/api/v1/finance/reports/ar-aging"),
-          api.get<InventorySummary>("/api/v1/inventory/summary"),
-        ]);
-        setCrm(c);
-        setRevenue(r);
-        setAging(a);
-        setInventory(i);
-      } catch (err) {
-        setError(err);
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, []);
+export async function clientLoader() {
+  await appContext();
 
-  if (loading) {
-    return (
-      <div className="space-y-4">
-        <Skeleton className="h-8 w-48" />
-        <Skeleton className="h-72" />
-        <Skeleton className="h-72" />
-      </div>
-    );
-  }
+  return withError<AnalyticsData>(
+    { crm: null, revenue: null, aging: null, inventory: null },
+    async () => {
+      const [crm, revenue, aging, inventory] = await Promise.all([
+        api.get<CrmSummary>("/api/v1/crm/summary"),
+        api.get<RevenueReport>("/api/v1/finance/reports/revenue"),
+        api.get<ArAging>("/api/v1/finance/reports/ar-aging"),
+        api.get<InventorySummary>("/api/v1/inventory/summary"),
+      ]);
+      return { crm, revenue, aging, inventory };
+    },
+  );
+}
+
+export default function Analytics({ loaderData }: Route.ComponentProps) {
+  const { crm, revenue, aging, inventory, error } = loaderData;
 
   const revenueRows = (revenue?.months ?? []).map((m) => ({
     month: monthLabel(m.month),
