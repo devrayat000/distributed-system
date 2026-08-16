@@ -128,12 +128,16 @@ services:
   # document-service -- FastAPI + ReportLab, WITH the BullMQ worker inlined
   # ---------------------------------------------------------------------------
   # compose.yaml runs app.main and app.worker as two containers. Render's free
-  # tier has no background-worker type, so both run in one process here.
+  # tier has no background-worker type, so RUN_WORKER_IN_PROCESS below makes
+  # the API process drain the queues itself, from FastAPI's lifespan.
   #
-  # The `&` means a crashed worker leaves the API serving happily and PDFs
-  # silently stop rendering. The durable fix is to start the worker from
-  # FastAPI's lifespan in app/main.py; this command is the zero-code-change
-  # version to get deployed today.
+  # Deliberately no `dockerCommand`. Render tokenizes that field rather than
+  # handing it to a shell, so the nested quotes in the previous
+  #   sh -c "python -m app.worker & exec python -m app.main"
+  # did not survive: sh received the whole string as one command word and the
+  # container exited 127 on every boot. The Dockerfile's exec-form CMD needs no
+  # quoting to survive, and the worker is now the app's business, not the
+  # process manager's.
   - type: web
     name: erp-document
     runtime: docker
@@ -141,7 +145,6 @@ services:
     region: singapore
     rootDir: services/document
     healthCheckPath: /healthz
-    dockerCommand: sh -c "python -m app.worker & exec python -m app.main"
     buildFilter:
       paths:
         - services/document/**
@@ -151,6 +154,11 @@ services:
       - key: DATABASE_URL
         sync: false # postgresql://document_service:...?sslmode=require
       - fromGroup: erp-redis
+      # Drain pdf-generate, report-build and document-gc from inside the API
+      # process. Unset everywhere else, so compose keeps its own worker
+      # container and the two do not both consume the same queues.
+      - key: RUN_WORKER_IN_PROCESS
+        value: "true"
       - key: WORKER_CONCURRENCY
         value: 2 # 512 MB of RAM shared with uvicorn; 4 will OOM under load
       - key: DOCUMENT_RETENTION_DAYS

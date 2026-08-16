@@ -24,10 +24,6 @@ from .models import DocumentTemplate, RenderedDoc, init_db, session, utcnow
 from .render import render_document, render_report
 from .storage import delete_object, ensure_bucket, put_pdf
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [document-worker] %(levelname)s %(message)s",
-)
 log = logging.getLogger("document.worker")
 
 
@@ -172,10 +168,14 @@ async def handle_document_gc(job: Job, job_token: str | None = None) -> dict[str
     return {"removed": removed}
 
 
-async def main() -> None:
-    init_db()
-    ensure_bucket()
+def start_workers() -> list[Worker]:
+    """Attach to the three queues.
 
+    A bullmq Worker starts consuming the moment it is constructed, so this both
+    builds and starts them. Callable either from this module's own `main` (one
+    container per role, as compose runs it) or from the API's lifespan (one
+    container total, as Render's free tier requires).
+    """
     opts = {
         "connection": settings.redis_url,
         "concurrency": settings.worker_concurrency,
@@ -191,6 +191,28 @@ async def main() -> None:
         "listening on pdf-generate, report-build, document-gc (concurrency %d)",
         settings.worker_concurrency,
     )
+    return workers
+
+
+async def close_workers(workers: list[Worker]) -> None:
+    """close() waits for in-flight jobs, so a deploy does not turn a
+    half-rendered PDF into a failed job."""
+    if not workers:
+        return
+    log.info("draining workers")
+    for worker in workers:
+        await worker.close()
+
+
+async def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [document-worker] %(levelname)s %(message)s",
+    )
+
+    init_db()
+    ensure_bucket()
+    workers = start_workers()
 
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -202,11 +224,7 @@ async def main() -> None:
             pass
 
     await stopping.wait()
-    log.info("draining workers")
-    # close() waits for in-flight jobs, so a deploy does not turn a
-    # half-rendered PDF into a failed job.
-    for worker in workers:
-        await worker.close()
+    await close_workers(workers)
 
 
 if __name__ == "__main__":

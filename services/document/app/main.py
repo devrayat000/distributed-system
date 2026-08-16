@@ -2,6 +2,10 @@
 
 Rendering itself happens in app/worker.py, off a BullMQ queue. This process
 serves the catalogue and the downloads, and can enqueue a render on demand.
+
+Where there is nowhere to run a second container -- Render's free tier has no
+background-worker type -- RUN_WORKER_IN_PROCESS makes this process drain those
+queues too, from the lifespan below.
 """
 
 import logging
@@ -19,6 +23,7 @@ from .config import settings
 from .models import DocumentTemplate, RenderedDoc, engine, init_db, utcnow
 from .storage import ensure_bucket, get_object
 from .storage import healthy as storage_healthy
+from .worker import close_workers, start_workers
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [document-service] %(levelname)s %(message)s")
 log = logging.getLogger("document.api")
@@ -33,8 +38,20 @@ async def lifespan(_: FastAPI):
     init_db()
     ensure_bucket()
     pdf_queue = Queue("pdf-generate", {"connection": settings.redis_url})
-    log.info("ready on :%d", settings.port)
+
+    # Tied to the app's own lifetime rather than backgrounded with `&`: if the
+    # workers cannot start, this process does not come up either, so a failure
+    # shows as a failed deploy instead of PDFs silently never rendering.
+    workers = start_workers() if settings.run_worker_in_process else []
+
+    log.info(
+        "ready on :%d (workers %s)",
+        settings.port,
+        "in-process" if workers else "separate",
+    )
     yield
+
+    await close_workers(workers)
     if pdf_queue is not None:
         await pdf_queue.close()
 

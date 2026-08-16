@@ -22,6 +22,15 @@ class Settings:
 
     worker_concurrency: int = int(os.getenv("WORKER_CONCURRENCY", "4"))
 
+    # Render's free tier has no background-worker type, so on that deployment
+    # the API process drains the BullMQ queues itself. compose.yaml leaves this
+    # unset and runs app.worker as its own container instead.
+    run_worker_in_process: bool = os.getenv("RUN_WORKER_IN_PROCESS", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
     # Keep rendered documents for a year; the weekly GC drops the rest.
     retention_days: int = int(os.getenv("DOCUMENT_RETENTION_DAYS", "365"))
 
