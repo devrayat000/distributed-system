@@ -23,10 +23,16 @@ compatibility_date = "2026-08-01"
 # events). Without this the Worker fails at import, not at request time.
 compatibility_flags = ["nodejs_compat"]
 
-# No `routes`. The gateway reaches this Worker through a service binding, so it
-# has no public hostname -- the closest equivalent to the internal-only network
-# it sat on under compose. Service bindings are free and do not bill a second
-# request.
+# No `routes`, and no workers.dev subdomain either. The gateway reaches this
+# Worker through a service binding, so it has no public hostname at all -- the
+# closest equivalent to the internal-only network it sat on under compose.
+# Service bindings are free and do not bill a second request.
+#
+# workers_dev = false is the load-bearing half: without it Cloudflare publishes
+# this Worker at erp-auth.<subdomain>.workers.dev, and every sign-in and JWKS
+# route is reachable from the internet with none of the gateway's rate limiting
+# or header stripping in front of it.
+workers_dev = false
 
 [vars]
 # The public origin the browser sees: the gateway, never this Worker. Cookie
